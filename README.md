@@ -115,4 +115,11 @@ with `keryx: `.
 
 ## License
 
-Apache License 2.0.
+Apache License 2.0: see [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+## Credits
+
+Keryx's logo and banner were created with Inkscape from the following elements:
+
+- **Galatia font** — Copyright (c) 1995-2009, SIL International (http://scripts.sil.org/) and licensed under the SIL Open Font License, Version 1.1 (available at 1001freefonts.com)
+- **AI-generated graphic elements** — created on huggingface.co with Attanasi/qwen-qwen-image-2-1-turbo, vectorized in Inkscape and manually adapted by the author

@@ -7,6 +7,7 @@
 
 ThisBuild / scalaVersion := "3.10.1"
 ThisBuild / organization := "it.grypho"
+ThisBuild / licenses     := List(License.Apache2)
 
 // JDK 25 is the floor (DN15): `-release` makes the class files and the JDK API used say so.
 lazy val JdkFloor = 25
