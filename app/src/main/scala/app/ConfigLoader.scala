@@ -3,7 +3,7 @@ package app
 
 import com.typesafe.config.{Config, ConfigFactory, ConfigObject, ConfigParseOptions}
 import core.*
-import engine.EngineSettings
+import engine.{EngineSettings, LimitSettings}
 
 import java.nio.file.Path
 import scala.concurrent.duration.*
@@ -16,14 +16,17 @@ object ConfigLoader:
 
   private type Checked[A] = Either[List[String], A]
 
-  private val TopKeys      = Set("secrets-file", "store", "http", "telegram", "access", "engine", "users")
+  private val TopKeys      = Set("secrets-file", "store", "http", "telegram", "access", "engine", "limits", "users")
   private val UserKeys     = Set("channels", "token-sha256", "may-write", "intermediate-feedback", "public-key")
   private val EngineKeys   = Set("attempts-per-channel", "backoff", "max-backoff", "breaker-threshold", "breaker-open-for",
                                  "retry-interval", "retry-ttl", "mailbox-max-items", "mailbox-max-bytes", "workers",
                                  "queue-capacity", "tick")
+  private val LimitKeys    = Set("sender-per-minute", "pair-per-minute", "duplicate-window", "max-body-bytes",
+                                 "ip-per-minute", "auth-failures", "auth-window", "lockout-for", "max-keys",
+                                 "ignored-log-per-minute")
   private val SectionKeys  = Map("store" -> Set("path"), "http" -> Set("host", "port"),
                                  "telegram" -> Set("bot-token-secret"), "access" -> Set("default"),
-                                 "engine" -> EngineKeys)
+                                 "engine" -> EngineKeys, "limits" -> LimitKeys)
   private val TokenShape   = "[0-9a-f]{64}".r
   private val TelegramChat = "-?[0-9]+".r
 
@@ -98,48 +101,81 @@ object ConfigLoader:
     }
     val users  = rawUsers(k)
     val engine = engineSettings(k)
+    val limits = limitSettings(k)
     val joined = for us <- users; d <- default; tg <- telegram yield crossCheck(us, d, tg)
-    val errors = unknown ++ List(http, storePath, secretsFile, telegram, default, users, engine).flatMap(errorsOf) ++
+    val errors = unknown ++
+      List(http, storePath, secretsFile, telegram, default, users, engine, limits).flatMap(errorsOf) ++
       joined.toOption.toList.flatMap(errorsOf)
     if errors.nonEmpty then Left(errors)
     else
       for
         (directory, access, tokens) <- joined.flatten
-        h <- http; sp <- storePath; sf <- secretsFile; tg <- telegram; e <- engine
-      yield KeryxConfig(directory, access, tokens, h, sp, sf, tg, e)
+        h <- http; sp <- storePath; sf <- secretsFile; tg <- telegram; e <- engine; l <- limits
+      yield KeryxConfig(directory, access, tokens, h, sp, sf, tg, e, l)
+
+  /** An optional count in a section: at least 1. */
+  private def count(k: Config, section: String, key: String, default: Int): Checked[Int] =
+    read(k, s"$section.$key", "keryx")(_.getInt(_)).flatMap { v =>
+      val n = v.getOrElse(default)
+      Either.cond(n >= 1, n, List(s"keryx.$section.$key must be at least 1, not $n"))
+    }
+
+  /** An optional size in bytes in a section, in HOCON's units (`10M`): at least 1. */
+  private def size(k: Config, section: String, key: String, default: Long): Checked[Long] =
+    read(k, s"$section.$key", "keryx")(_.getBytes(_).longValue).flatMap { v =>
+      val n = v.getOrElse(default)
+      Either.cond(n >= 1, n, List(s"keryx.$section.$key must be at least 1 byte, not $n"))
+    }
+
+  /** An optional duration in a section, in HOCON's units (`5m`): more than zero, or zero when allowed. */
+  private def span(k: Config, section: String, key: String, default: FiniteDuration,
+                   mayBeZero: Boolean = false): Checked[FiniteDuration] =
+    read(k, s"$section.$key", "keryx")((c, p) => c.getDuration(p).toMillis.millis).flatMap { v =>
+      val t = v.getOrElse(default)
+      Either.cond(t > Duration.Zero || (mayBeZero && t == Duration.Zero), t,
+                  List(s"keryx.$section.$key must be ${if mayBeZero then "zero or more" else "more than zero"}, not $t"))
+    }
+
+  /** The `limits` section: each key optional, with [[LimitSettings]]'s default. */
+  private def limitSettings(k: Config): Checked[LimitSettings] =
+    val d = LimitSettings()
+    val sender    = count(k, "limits", "sender-per-minute", d.senderPerMinute)
+    val pair      = count(k, "limits", "pair-per-minute", d.pairPerMinute)
+    val window    = span(k, "limits", "duplicate-window", d.duplicateWindow, mayBeZero = true)
+    val body      = size(k, "limits", "max-body-bytes", d.maxBodyBytes.toLong).flatMap { n =>
+      Either.cond(n <= Int.MaxValue, n.toInt, List(s"keryx.limits.max-body-bytes is too large: $n"))
+    }
+    val ip        = count(k, "limits", "ip-per-minute", d.ipPerMinute)
+    val failures  = count(k, "limits", "auth-failures", d.authFailures)
+    val authSpan  = span(k, "limits", "auth-window", d.authWindow)
+    val lockout   = span(k, "limits", "lockout-for", d.lockoutFor)
+    val keys      = count(k, "limits", "max-keys", d.maxKeys)
+    val ignored   = count(k, "limits", "ignored-log-per-minute", d.ignoredLogPerMinute)
+    val errors = List(sender, pair, window, body, ip, failures, authSpan, lockout, keys, ignored).flatMap(errorsOf)
+    if errors.nonEmpty then Left(errors)
+    else
+      for
+        s <- sender; p <- pair; w <- window; b <- body; i <- ip; f <- failures; aw <- authSpan; l <- lockout
+        mk <- keys; ig <- ignored
+      yield LimitSettings(s, p, w, b, i, f, aw, l, mk, ig)
 
   /** The `engine` section: each key optional, with [[EngineSettings]]'s default. */
   private def engineSettings(k: Config): Checked[EngineSettings] =
     val d = EngineSettings()
-    def at(key: String): String = s"keryx.engine.$key"
-    def count(key: String, default: Int): Checked[Int] =
-      read(k, s"engine.$key", "keryx")(_.getInt(_)).flatMap { v =>
-        val n = v.getOrElse(default)
-        Either.cond(n >= 1, n, List(s"${at(key)} must be at least 1, not $n"))
-      }
-    def span(key: String, default: FiniteDuration, mayBeZero: Boolean = false): Checked[FiniteDuration] =
-      read(k, s"engine.$key", "keryx")((c, p) => c.getDuration(p).toMillis.millis).flatMap { v =>
-        val t = v.getOrElse(default)
-        Either.cond(t > Duration.Zero || (mayBeZero && t == Duration.Zero), t,
-                    List(s"${at(key)} must be ${if mayBeZero then "zero or more" else "more than zero"}, not $t"))
-      }
-    val attempts      = count("attempts-per-channel", d.attemptsPerChannel)
-    val backoff       = span("backoff", d.backoff)
-    val maxBackoff    = span("max-backoff", d.maxBackoff)
-    val threshold     = count("breaker-threshold", d.breakerThreshold)
-    val openFor       = span("breaker-open-for", d.breakerOpenFor)
-    val retryInterval = span("retry-interval", d.retryInterval)
-    val retryTtl      = span("retry-ttl", d.retryTtl, mayBeZero = true)
-    val maxItems      = count("mailbox-max-items", d.mailboxMaxItems)
-    val maxBytes = read(k, "engine.mailbox-max-bytes", "keryx")(_.getBytes(_).longValue).flatMap { v =>
-      val n = v.getOrElse(d.mailboxMaxBytes)
-      Either.cond(n >= 1, n, List(s"${at("mailbox-max-bytes")} must be at least 1 byte, not $n"))
-    }
-    val workers  = count("workers", d.workers)
-    val capacity = count("queue-capacity", d.queueCapacity)
-    val tick     = span("tick", d.tick)
+    val attempts      = count(k, "engine", "attempts-per-channel", d.attemptsPerChannel)
+    val backoff       = span(k, "engine", "backoff", d.backoff)
+    val maxBackoff    = span(k, "engine", "max-backoff", d.maxBackoff)
+    val threshold     = count(k, "engine", "breaker-threshold", d.breakerThreshold)
+    val openFor       = span(k, "engine", "breaker-open-for", d.breakerOpenFor)
+    val retryInterval = span(k, "engine", "retry-interval", d.retryInterval)
+    val retryTtl      = span(k, "engine", "retry-ttl", d.retryTtl, mayBeZero = true)
+    val maxItems      = count(k, "engine", "mailbox-max-items", d.mailboxMaxItems)
+    val maxBytes      = size(k, "engine", "mailbox-max-bytes", d.mailboxMaxBytes)
+    val workers       = count(k, "engine", "workers", d.workers)
+    val capacity      = count(k, "engine", "queue-capacity", d.queueCapacity)
+    val tick          = span(k, "engine", "tick", d.tick)
     val order = for b <- backoff; m <- maxBackoff yield
-      Either.cond(b <= m, (), List(s"${at("backoff")} ($b) must not exceed ${at("max-backoff")} ($m)"))
+      Either.cond(b <= m, (), List(s"keryx.engine.backoff ($b) must not exceed keryx.engine.max-backoff ($m)"))
     val errors = List(attempts, backoff, maxBackoff, threshold, openFor, retryInterval, retryTtl, maxItems, maxBytes,
                       workers, capacity, tick).flatMap(errorsOf) ++ order.toOption.toList.flatMap(errorsOf)
     if errors.nonEmpty then Left(errors)

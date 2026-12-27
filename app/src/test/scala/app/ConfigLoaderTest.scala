@@ -2,7 +2,7 @@ package it.grypho.scala.keryx
 package app
 
 import core.*
-import engine.EngineSettings
+import engine.{EngineSettings, LimitSettings}
 import org.scalatest.flatspec.AnyFlatSpec
 
 import java.nio.file.attribute.PosixFilePermissions
@@ -95,6 +95,23 @@ class ConfigLoaderTest extends AnyFlatSpec:
     assert(es.exists(_.contains("workers")), es)
     assert(es.exists(_.contains("backoff")), es)
     assert(es.exists(_.contains("tick")), es)
+  }
+
+  "the limits section" should "default every limit" in {
+    assert(loaded(valid).limits == LimitSettings())
+  }
+
+  it should "set the limits, a zero duplicate window turning the filter off" in {
+    val c = loaded(valid.replace("access.default",
+      "limits { sender-per-minute = 5, duplicate-window = 0, max-body-bytes = 4K, lockout-for = 1h }\n  access.default"))
+    assert(c.limits == LimitSettings(senderPerMinute = 5, duplicateWindow = Duration.Zero, maxBodyBytes = 4096,
+                                     lockoutFor = 1.hour))
+  }
+
+  it should "refuse an unknown key and a limit below one" in {
+    val es = errors(valid.replace("access.default", "limits { per-minute = 5, pair-per-minute = 0 }\n  access.default"))
+    assert(es.exists(_.contains("per-minute")), es)
+    assert(es.exists(_.contains("pair-per-minute")), es)
   }
 
   "loading" should "report every error at once" in {
