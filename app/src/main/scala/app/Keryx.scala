@@ -1,0 +1,108 @@
+package it.grypho.scala.keryx
+package app
+
+import core.*
+import engine.*
+import http.{AuthFilter, HttpServer, TokenAuth}
+import mcp.McpEndpoint
+import store.SqliteMessageStore
+import sttp.client4.DefaultSyncBackend
+import telegram.{TelegramAdapter, TelegramApi, TelegramInbound, TelegramPoller}
+
+import scala.util.control.NonFatal
+
+/** The running relay: every module wired together (DN3, DN15). [[Keryx.start]] starts it and
+ *  [[stop]] stops it in reverse order. */
+final class Keryx private (store: SqliteMessageStore, engine: Engine, engineThread: Thread, server: HttpServer,
+                           endpoint: McpEndpoint, poller: Option[(TelegramPoller, Thread)]):
+
+  private var stopped = false
+
+  /** The HTTP port bound. */
+  def httpPort: Int = server.port
+
+  /** Stops the Telegram poller, the HTTP server, the engine, the MCP server and the store, in that
+   *  order, so nothing is accepted that cannot be stored. Deliveries under way are resumed at the
+   *  next start. Calling it again does nothing. */
+  def stop(): Unit = synchronized {
+    if !stopped then
+      stopped = true
+      poller.foreach { (p, t) =>
+        p.stop()
+        t.interrupt()
+        t.join(5_000)
+      }
+      server.stop()
+      engine.stop()
+      engineThread.join(10_000)
+      endpoint.close()
+      store.close()
+  }
+
+/** Starts [[Keryx]]. */
+object Keryx:
+
+  private val log = System.getLogger("keryx")
+
+  /** How long Telegram may hold a poll open, in seconds. */
+  private val PollSeconds = 30
+
+  /** Starts the relay. On a failure, what was started is stopped again before the failure goes up.
+   *  @param config  the checked configuration
+   *  @param secrets the secrets, holding every required one
+   *  @param clock   the clock
+   *  @param ids     the source of message IDs
+   *  @return the running relay */
+  def start(config: KeryxConfig, secrets: SecretStore, clock: Clock = SystemClock,
+            ids: IdGenerator = RandomIds()): Keryx =
+    val undo = scala.collection.mutable.Stack.empty[() => Unit]
+    try
+      val store = SqliteMessageStore.open(config.storePath)
+      undo.push(() => store.close())
+
+      val telegram = config.telegram.map { t =>
+        val token = secrets.secret(t.botTokenSecret)
+          .getOrElse(throw IllegalArgumentException(s"the secrets file has no '${t.botTokenSecret}'"))
+        (t, TelegramApi(token, DefaultSyncBackend()))
+      }
+      val adapters: Map[ChannelKind, ChannelAdapter] =
+        telegram.map((_, api) => ChannelKind.Telegram -> TelegramAdapter(api)).toMap
+
+      val es        = config.engine
+      val breakers  = Breakers(es.breakerThreshold, es.breakerOpenFor)
+      val deliverer = Deliverer(store, config.directory, adapters, clock, ids, es, breakers, d => Thread.sleep(d.toMillis))
+      val engine    = Engine(deliverer, store, clock, es)
+      val engineThread = Thread.ofVirtual().name("keryx-engine").start(() => engine.run())
+      undo.push { () => engine.stop(); engineThread.join(10_000) }
+
+      val relay = GuardedRelay(EngineRelay(Router(config.directory, config.access), store, engine.submit, ids, clock),
+                               config.limits, clock)
+
+      // JSON escaping can grow a text up to six times; 8 KiB covers the JSON-RPC envelope.
+      val endpoint = McpEndpoint(relay, AuthFilter.user, config.limits.maxBodyBytes * 6 + 8 * 1024)
+      undo.push(() => endpoint.close())
+      val server = HttpServer(config.http.host, config.http.port,
+                              AuthFilter(TokenAuth(config.tokens), HttpLimits(config.limits, clock)),
+                              Seq(McpEndpoint.Path -> endpoint.servlet))
+      server.start()
+      undo.push(() => server.stop())
+
+      val ignored = IgnoredLog(config.limits.ignoredLogPerMinute, clock)
+      val poller = telegram.map { (settings, api) =>
+        def reply(chat: String, text: String): Unit =
+          api.sendMessage(chat, Render.fit(text, ChannelKind.Telegram.textLimit)) match
+            case DeliveryOutcome.Sent => ()
+            case other                => log.log(System.Logger.Level.WARNING, s"telegram reply not sent: $other")
+        val inbound = TelegramInbound(config.directory.identify, relay, reply, ignored.ignored, settings.allowBots, clock)
+        val p       = TelegramPoller(offset => api.getUpdates(offset, PollSeconds), inbound.handle)
+        (p, Thread.ofVirtual().name("keryx-telegram").start(() => p.run()))
+      }
+      log.log(System.Logger.Level.INFO, s"keryx started: http on ${config.http.host}:${server.port}" +
+        telegram.fold("")(_ => ", telegram polling"))
+      Keryx(store, engine, engineThread, server, endpoint, poller)
+    catch
+      case NonFatal(e) =>
+        while undo.nonEmpty do
+          try undo.pop()()
+          catch case NonFatal(u) => e.addSuppressed(u)
+        throw e

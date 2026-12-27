@@ -73,8 +73,32 @@ lazy val telegram = module("telegram")
 lazy val app = module("app")
   .dependsOn(coreWithTests, engine, store, http, mcp, telegram)
   .settings(
-    // The configuration file's HOCON reader (DN13, F_0005).
-    libraryDependencies += "com.typesafe" % "config" % "1.4.5"
+    libraryDependencies ++= Seq(
+      // The configuration file's HOCON reader (DN13, F_0005).
+      "com.typesafe" % "config"      % "1.4.5",
+      // Jetty and the MCP SDK log through SLF4J: routed to java.util.logging, where System.Logger
+      // writes by default, so every line has one output (F_0036).
+      "org.slf4j"    % "slf4j-jdk14" % "2.0.20"
+    ),
+    // The runnable jar (F_0036): `java -jar keryx.jar`. The MCP SDK finds its JSON mapper through
+    // ServiceLoader, so the META-INF/services files of every jar are concatenated, never picked.
+    assembly / mainClass       := Some("it.grypho.scala.keryx.app.Main"),
+    assembly / assemblyJarName := "keryx.jar",
+    assembly / assemblyMergeStrategy := {
+      val inherited = (assembly / assemblyMergeStrategy).value
+      {
+        case PathList("META-INF", "services", _*) => MergeStrategy.concat
+        case PathList("META-INF", "versions", _*) => MergeStrategy.first
+        case PathList("META-INF", "MANIFEST.MF")  => MergeStrategy.discard
+        case PathList("META-INF", f) if Seq(".SF", ".DSA", ".RSA").exists(f.toUpperCase.endsWith) =>
+          MergeStrategy.discard
+        // Licence and notice files are kept, each under its jar's name.
+        case PathList("META-INF", f) if f.toUpperCase.startsWith("LICENSE") || f.toUpperCase.startsWith("NOTICE") =>
+          MergeStrategy.rename
+        case "module-info.class" => MergeStrategy.discard
+        case x                   => inherited(x)
+      }
+    }
   )
 
 // A pure aggregate: `sbt test` covers every module, and nothing is published from here.

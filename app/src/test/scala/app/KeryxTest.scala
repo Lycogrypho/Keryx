@@ -1,0 +1,56 @@
+package it.grypho.scala.keryx
+package app
+
+import core.SecretStore
+import http.TokenAuth
+import org.scalatest.flatspec.AnyFlatSpec
+
+import java.nio.file.Files
+import scala.concurrent.duration.*
+
+/** F_0036: the whole program, wired as `main` wires it, on a temporary SQLite file and a free port. */
+class KeryxTest extends AnyFlatSpec:
+
+  private val noSecrets: SecretStore = _ => None
+
+  private def configIn(dir: java.nio.file.Path): KeryxConfig =
+    val text =
+      s"""keryx {
+         |  store.path = "test.db"
+         |  access.default = ["*"]
+         |  users {
+         |    agent { channels = ["mcp"], token-sha256 = "${TokenAuth.sha256Hex("agent-token")}" }
+         |    other { channels = ["mcp"], token-sha256 = "${TokenAuth.sha256Hex("other-token")}" }
+         |  }
+         |}""".stripMargin
+    ConfigLoader.parse(text, dir).fold(es => fail(es.mkString("\n")), identity)
+      .copy(http = HttpSettings("127.0.0.1", 0))
+
+  private def eventually(condition: => Boolean): Unit =
+    val deadline = System.nanoTime() + 10.seconds.toNanos
+    while !condition && System.nanoTime() < deadline do Thread.sleep(20)
+    assert(condition)
+
+  "Keryx" should "relay an MCP message into the recipient's mailbox, tell the sender, and stop cleanly" in {
+    val dir   = Files.createTempDirectory("keryx-app")
+    val keryx = Keryx.start(configIn(dir), noSecrets)
+    try
+      val agent = McpTestClient(keryx.httpPort, Some("agent-token"))
+      val other = McpTestClient(keryx.httpPort, Some("other-token"))
+      val (accepted, isError) = agent.call("send", Map("to" -> "other", "text" -> "hello"))
+      assert(!isError, accepted)
+      assert(accepted.matches("accepted #[0-9a-f]{4}"))
+      eventually(other.call("mailbox", Map.empty)._1.contains("\"hello\""))
+      eventually(agent.call("mailbox", Map.empty)._1.contains("stored for other"))
+      assert(Files.exists(dir.resolve("test.db")))
+    finally
+      val stopping = Thread.ofVirtual().start(() => keryx.stop())
+      stopping.join(10_000)
+      assert(!stopping.isAlive, "stop() did not return")
+  }
+
+  it should "refuse an MCP client without a token" in {
+    val keryx = Keryx.start(configIn(Files.createTempDirectory("keryx-app")), noSecrets)
+    try assert(McpTestClient(keryx.httpPort, None).rpc("tools/list", Map.empty)._1 == 401)
+    finally keryx.stop()
+  }

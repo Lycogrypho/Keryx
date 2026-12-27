@@ -4,7 +4,8 @@ package store
 import core.*
 
 import java.nio.file.Path
-import java.sql.{Connection, DriverManager, PreparedStatement, ResultSet, Types}
+import java.sql.{Connection, PreparedStatement, ResultSet, Types}
+import java.util.Properties
 import java.util.concurrent.locks.ReentrantLock
 import scala.concurrent.duration.*
 import scala.util.Using
@@ -198,11 +199,12 @@ final class SqliteMessageStore private (conn: Connection) extends MessageStore, 
 object SqliteMessageStore:
 
   /** Opens or creates the database, turns on write-ahead logging and foreign keys, and applies
-   *  the migrations.
+   *  the migrations. The connection comes from the SQLite driver itself, not from
+   *  `DriverManager`, whose JVM-wide registry hides a driver loaded by another class loader.
    *  @param path the database file
    *  @return the store, which the caller closes */
   def open(path: Path): SqliteMessageStore =
-    val conn = DriverManager.getConnection(s"jdbc:sqlite:${path.toAbsolutePath}")
+    val conn = org.sqlite.JDBC.createConnection(s"jdbc:sqlite:${path.toAbsolutePath}", Properties())
     try
       Using.resource(conn.createStatement()) { st =>
         st.execute("PRAGMA journal_mode = WAL")
