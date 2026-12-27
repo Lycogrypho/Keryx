@@ -48,6 +48,36 @@ enum DeliveryOutcome:
     case Transient(_, _) | Ambiguous(_) => true
     case _                              => false
 
+/** A delivery's identity in the store. */
+opaque type DeliveryId = Long
+
+/** Builds and reads [[DeliveryId]] values. */
+object DeliveryId:
+
+  /** The delivery with this number.
+   *  @param n the store's number
+   *  @return the ID */
+  def apply(n: Long): DeliveryId = n
+
+  extension (id: DeliveryId)
+    /** The store's number. */
+    def value: Long = id
+
+/** One delivery as the store holds it.
+ *  @param id        the delivery
+ *  @param envelope  the message
+ *  @param recipient the recipient of this delivery
+ *  @param state     where it stands
+ *  @param deadline  when the deferred retry gives up, once every channel has failed (DN7)
+ *  @param attempts  its attempts, oldest first */
+final case class DeliveryRecord(id: DeliveryId, envelope: Envelope, recipient: UserAlias, state: DeliveryState,
+                                deadline: Option[Timestamp], attempts: List[Attempt])
+
+/** How full a mailbox is.
+ *  @param items its unacknowledged items
+ *  @param bytes their bodies' total size */
+final case class MailboxUsage(items: Int, bytes: Long)
+
 /** One attempt to deliver, kept with the message so feedback can say what happened (DN3).
  *  @param channel the channel tried
  *  @param number  the attempt's number on that channel, from 1

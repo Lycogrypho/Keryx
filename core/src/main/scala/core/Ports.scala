@@ -17,12 +17,39 @@ trait Directory:
    *  @return the user's alias, or `None` for a stranger */
   def identify(identity: ChannelIdentity): Option[UserAlias]
 
-/** The durable store of messages and mailboxes (DN12). Its full shape is set by F_0007. */
+/** The durable store of messages, deliveries and mailboxes (DN12). One message may have several
+ *  deliveries, one per recipient. A mailbox item is a delivery in state `Stored`. */
 trait MessageStore:
 
-  /** Records an accepted message.
-   *  @param envelope the message */
-  def save(envelope: Envelope): Unit
+  /** Records an accepted message for one recipient. A message already stored is kept as it is.
+   *  @param envelope  the message
+   *  @param recipient the recipient of this delivery
+   *  @return the new delivery, in state `Accepted` */
+  def accept(envelope: Envelope, recipient: UserAlias): DeliveryId
+
+  /** Moves a delivery to a new state.
+   *  @param id       the delivery
+   *  @param state    its new state
+   *  @param deadline the deferred retry's deadline (DN7), replacing the stored one if given */
+  def update(id: DeliveryId, state: DeliveryState, deadline: Option[Timestamp] = None): Unit
+
+  /** Adds an attempt to a delivery's history.
+   *  @param id      the delivery
+   *  @param attempt the attempt */
+  def recordAttempt(id: DeliveryId, attempt: Attempt): Unit
+
+  /** A delivery with its message and its history.
+   *  @param id the delivery
+   *  @return the record, or `None` if there is no such delivery */
+  def delivery(id: DeliveryId): Option[DeliveryRecord]
+
+  /** Every delivery that is not final, for the engine to resume at start (DN7). */
+  def pending(): Seq[DeliveryRecord]
+
+  /** The deferred deliveries whose next round has come.
+   *  @param now the current time
+   *  @return the deliveries, earliest first */
+  def due(now: Timestamp): Seq[DeliveryRecord]
 
   /** The unacknowledged items of a mailbox, oldest first.
    *  @param owner the mailbox's user
@@ -32,9 +59,14 @@ trait MessageStore:
 
   /** Removes items from a mailbox.
    *  @param owner the mailbox's user
-   *  @param ids   the items' IDs; unknown ones are ignored
+   *  @param ids   the items' IDs; another owner's and unknown ones are ignored
    *  @return how many items were removed */
   def acknowledge(owner: UserAlias, ids: Seq[MessageId]): Int
+
+  /** How full a mailbox is, for its caps.
+   *  @param owner the mailbox's user
+   *  @return its unacknowledged items and their bytes */
+  def mailboxUsage(owner: UserAlias): MailboxUsage
 
 /** A push channel's outbound side: one call per attempt, blocking, in direct style (DN15). */
 trait ChannelAdapter:

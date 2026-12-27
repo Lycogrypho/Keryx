@@ -33,7 +33,12 @@ lazy val core = module("core")
 lazy val coreWithTests = core % "compile->compile;test->test"
 
 lazy val engine   = module("engine").dependsOn(coreWithTests)
-lazy val store    = module("store").dependsOn(coreWithTests)
+lazy val store = module("store")
+  .dependsOn(coreWithTests)
+  .settings(
+    // SQLite through JDBC (DN12, F_0007).
+    libraryDependencies += "org.xerial" % "sqlite-jdbc" % "3.50.3.0"
+  )
 lazy val http     = module("http").dependsOn(coreWithTests)
 lazy val mcp      = module("mcp").dependsOn(coreWithTests)
 lazy val telegram = module("telegram").dependsOn(coreWithTests)

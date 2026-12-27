@@ -1,0 +1,162 @@
+package it.grypho.scala.keryx
+package store
+
+import core.*
+import org.scalatest.BeforeAndAfter
+import org.scalatest.flatspec.AnyFlatSpec
+
+import java.nio.file.{Files, Path}
+import scala.concurrent.duration.*
+
+/** F_0007: the SQLite message store (DN12). */
+class SqliteMessageStoreTest extends AnyFlatSpec with BeforeAndAfter:
+
+  private var dir: Option[Path] = None
+  private def dbFile: Path = dir.getOrElse(fail("no directory")).resolve("keryx.db")
+
+  before { dir = Some(Files.createTempDirectory("keryx-store")) }
+  after {
+    dir.foreach { d =>
+      Files.list(d).forEach(f => Files.deleteIfExists(f))
+      Files.deleteIfExists(d)
+    }
+    dir = None
+  }
+
+  private def withStore[A](f: SqliteMessageStore => A): A =
+    val store = SqliteMessageStore.open(dbFile)
+    try f(store) finally store.close()
+
+  private def alias(s: String): UserAlias = UserAlias.parse(s).fold(e => fail(e), identity)
+  private def id(n: Int): MessageId = MessageId.fromBytes(IArray.fill[Byte](16)(n.toByte))
+  private def at(ms: Long): Timestamp = Timestamp.ofEpochMilli(ms)
+
+  private val owner = alias("owner")
+  private val agent = alias("agent")
+
+  private def envelope(n: Int, to: UserAlias = agent, text: String = "hello", received: Long = 1000): Envelope =
+    Envelope(id(n), owner, ChannelKind.Telegram, to, None, MessageKind.Message, Body.text(text), None, at(received))
+
+  "opening a store" should "create the schema once, and not re-apply it on reopen" in {
+    withStore(s => assert(s.schemaVersion == 1))
+    withStore(s => assert(s.schemaVersion == 1))
+  }
+
+  it should "turn on write-ahead logging" in {
+    withStore(s => assert(s.journalMode.equalsIgnoreCase("wal")))
+  }
+
+  "an accepted message" should "round-trip with every field" in {
+    val e = Envelope(id(1), owner, ChannelKind.Mcp, agent, Some(ChannelKind.Telegram), MessageKind.Status,
+                     Body.text("κῆρυξ"), Some(Signature("key-1", "c2ln")), at(1234))
+    withStore { s =>
+      val d = s.accept(e, agent)
+      assert(s.delivery(d) == Some(DeliveryRecord(d, e, agent, DeliveryState.Accepted, None, Nil)))
+    }
+  }
+
+  it should "survive reopening the store" in {
+    val d = withStore(_.accept(envelope(2), agent))
+    withStore(s => assert(s.delivery(d).map(_.envelope) == Some(envelope(2))))
+  }
+
+  "every delivery state" should "round-trip, with the deadline" in {
+    val states = Seq(DeliveryState.Accepted, DeliveryState.Attempting(ChannelKind.Telegram, 3),
+                     DeliveryState.Deferred(at(5000)), DeliveryState.Delivered(ChannelKind.Telegram),
+                     DeliveryState.Stored, DeliveryState.Failed("no channel left"))
+    withStore { s =>
+      for (state, n) <- states.zipWithIndex do
+        val d = s.accept(envelope(10 + n), agent)
+        s.update(d, state, Some(at(9000 + n)))
+        assert(s.delivery(d).map(r => (r.state, r.deadline)) == Some((state, Some(at(9000 + n)))), state)
+    }
+  }
+
+  "an update without a deadline" should "keep the stored one" in {
+    withStore { s =>
+      val d = s.accept(envelope(3), agent)
+      s.update(d, DeliveryState.Deferred(at(10)), Some(at(99)))
+      s.update(d, DeliveryState.Attempting(ChannelKind.Telegram, 1))
+      assert(s.delivery(d).flatMap(_.deadline).contains(at(99)))
+    }
+  }
+
+  "every attempt outcome" should "round-trip, in the order recorded" in {
+    val outcomes = Seq(DeliveryOutcome.Sent, DeliveryOutcome.Transient("429", Some(30.seconds)),
+                       DeliveryOutcome.Transient("reset", None), DeliveryOutcome.Permanent("403 blocked"),
+                       DeliveryOutcome.Ambiguous("timeout after send"))
+    val attempts = outcomes.zipWithIndex.map((o, n) => Attempt(ChannelKind.Telegram, n + 1, at(100 + n), o)).toList
+    withStore { s =>
+      val d = s.accept(envelope(4), agent)
+      attempts.foreach(s.recordAttempt(d, _))
+      assert(s.delivery(d).map(_.attempts) == Some(attempts))
+    }
+  }
+
+  "pending" should "list every non-final delivery, and due only the deferred ones whose time has come" in {
+    withStore { s =>
+      val accepted   = s.accept(envelope(20), agent)
+      val attempting = s.accept(envelope(21), agent)
+      val early      = s.accept(envelope(22), agent)
+      val late       = s.accept(envelope(23), agent)
+      val done       = s.accept(envelope(24), agent)
+      s.update(attempting, DeliveryState.Attempting(ChannelKind.Telegram, 1))
+      s.update(early, DeliveryState.Deferred(at(500)))
+      s.update(late, DeliveryState.Deferred(at(1500)))
+      s.update(done, DeliveryState.Delivered(ChannelKind.Telegram))
+      assert(s.pending().map(_.id).toSet == Set(accepted, attempting, early, late))
+      assert(s.due(at(1000)).map(_.id) == Seq(early))
+      assert(s.due(at(1500)).map(_.id).toSet == Set(early, late))
+    }
+  }
+
+  "a mailbox" should "hold only its owner's stored, unacknowledged items, oldest first, at most max" in {
+    withStore { s =>
+      val second = s.accept(envelope(31, received = 2000), agent)
+      val first  = s.accept(envelope(30, received = 1000), agent)
+      val third  = s.accept(envelope(32, received = 3000), agent)
+      val other  = s.accept(envelope(33, to = owner), owner)
+      val notYet = s.accept(envelope(34), agent)
+      Seq(first, second, third, other).foreach(s.update(_, DeliveryState.Stored))
+      assert(s.mailbox(agent, 10).map(_.id) == Seq(id(30), id(31), id(32)))
+      assert(s.mailbox(agent, 2).map(_.id) == Seq(id(30), id(31)))
+      val item = s.mailbox(agent, 1).head
+      assert(item == MailboxItem(id(30), owner, false, ChannelKind.Telegram, at(1000), MessageKind.Message, Body.text("hello")))
+      assert(s.mailbox(owner, 10).map(_.id) == Seq(id(33)))
+      assert(notYet.value > 0)
+    }
+  }
+
+  "acknowledging" should "remove the owner's items only, and count them" in {
+    withStore { s =>
+      val mine   = s.accept(envelope(40), agent)
+      val theirs = s.accept(envelope(41, to = owner), owner)
+      Seq(mine, theirs).foreach(s.update(_, DeliveryState.Stored))
+      assert(s.acknowledge(agent, Seq(id(40), id(41), id(99))) == 1)
+      assert(s.mailbox(agent, 10).isEmpty)
+      assert(s.mailbox(owner, 10).map(_.id) == Seq(id(41)))
+      assert(s.acknowledge(agent, Seq(id(40))) == 0)
+    }
+  }
+
+  "the usage of a mailbox" should "count its unacknowledged items and their bytes" in {
+    withStore { s =>
+      val a = s.accept(envelope(50, text = "abc"), agent)
+      val b = s.accept(envelope(51, text = "κῆ"), agent)
+      Seq(a, b).foreach(s.update(_, DeliveryState.Stored))
+      assert(s.mailboxUsage(agent) == MailboxUsage(2, 3 + "κῆ".getBytes("UTF-8").length))
+      s.acknowledge(agent, Seq(id(50)))
+      assert(s.mailboxUsage(agent) == MailboxUsage(1, "κῆ".getBytes("UTF-8").length))
+      assert(s.mailboxUsage(owner) == MailboxUsage(0, 0))
+    }
+  }
+
+  "one message to two recipients" should "be stored once, with two deliveries" in {
+    withStore { s =>
+      val e  = envelope(60)
+      val d1 = s.accept(e, agent)
+      val d2 = s.accept(e, owner)
+      assert(d1 != d2)
+      assert(s.delivery(d2).map(_.recipient).contains(owner))
+    }
+  }
