@@ -80,7 +80,7 @@ class ModelTest extends AnyFlatSpec:
     assert(DeliveryOutcome.Transient("timeout", None).retriable)
     assert(DeliveryOutcome.Ambiguous("timeout after send").retriable)
     assert(!DeliveryOutcome.Permanent("blocked").retriable)
-    assert(!DeliveryOutcome.Sent.retriable)
+    assert(!DeliveryOutcome.Sent().retriable)
   }
 
   "a delivery state" should "be final when delivered, stored or failed" in {

@@ -125,10 +125,16 @@ enum MessageKind:
  *  @param kind      a message or a status
  *  @param body      the content
  *  @param signature the sender's signature, if any (DN9)
- *  @param received  when Keryx accepted it */
+ *  @param received  when Keryx accepted it
+ *  @param inReplyTo the message it answers, if it is a reply (DN6) */
 final case class Envelope(id: MessageId, sender: UserAlias, origin: ChannelKind, to: UserAlias,
                           via: Option[ChannelKind], kind: MessageKind, body: Body,
-                          signature: Option[Signature], received: Timestamp)
+                          signature: Option[Signature], received: Timestamp, inReplyTo: Option[MessageId] = None)
+
+/** The relayed message a reply refers to (DN6).
+ *  @param id     its ID
+ *  @param sender who sent it, and gets the reply */
+final case class Original(id: MessageId, sender: UserAlias)
 
 /** An item waiting in a pull user's mailbox, as the client receives it (DN10).
  *  @param id       the message's ID
@@ -137,6 +143,7 @@ final case class Envelope(id: MessageId, sender: UserAlias, origin: ChannelKind,
  *  @param channel  the channel the message came in on
  *  @param received when Keryx accepted it
  *  @param kind     a message or a status
- *  @param body     the content, untrusted (DN8) */
+ *  @param body     the content, untrusted (DN8)
+ *  @param inReplyTo the message it answers, if it is a reply */
 final case class MailboxItem(id: MessageId, from: UserAlias, verified: Boolean, channel: ChannelKind,
-                             received: Timestamp, kind: MessageKind, body: Body)
+                             received: Timestamp, kind: MessageKind, body: Body, inReplyTo: Option[MessageId] = None)

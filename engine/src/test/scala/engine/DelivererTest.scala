@@ -44,7 +44,7 @@ class DelivererTest extends AnyFlatSpec:
       store.mailbox(of.alias, 100).filter(_.kind == MessageKind.Status).map(_.body.asText)
 
   "a delivery" should "be delivered at once when the channel accepts it, and the sender told" in {
-    val f = Fixture(Sent)()
+    val f = Fixture(Sent())()
     val d = f.send(agent, owner)
     f.deliverer.process(d)
     assert(f.state(d) == DeliveryState.Delivered(ChannelKind.Telegram))
@@ -52,8 +52,17 @@ class DelivererTest extends AnyFlatSpec:
     assert(f.statuses(agent) == Seq("#0001 delivered to owner via telegram"))
   }
 
+  it should "show which message it answers, and keep the channel's own ID" in {
+    val f = Fixture(Sent(Some("77")))()
+    val d = f.store.accept(Envelope(f.ids.next(), agent.alias, ChannelKind.Mcp, owner.alias, None, MessageKind.Message,
+                                    Body.text("yes"), None, f.clock.now(), Some(CountingIds.id(0xdd5f))), owner.alias)
+    f.deliverer.process(d)
+    assert(f.telegram.sent.toSeq == Seq(ownerTg -> "#0001 agent (re #dd5f): yes"))
+    assert(f.store.deliveredAs(owner.alias, ChannelKind.Telegram, "77").contains(Original(CountingIds.id(1), agent.alias)))
+  }
+
   it should "retry a transient failure with exponential backoff" in {
-    val f = Fixture(Transient("reset", None), Transient("reset", None), Sent)()
+    val f = Fixture(Transient("reset", None), Transient("reset", None), Sent())()
     val d = f.send(agent, owner)
     f.deliverer.process(d)
     assert(f.state(d) == DeliveryState.Delivered(ChannelKind.Telegram))
@@ -88,7 +97,7 @@ class DelivererTest extends AnyFlatSpec:
   }
 
   it should "wait as long as the channel asks, within the maximum backoff" in {
-    val f = Fixture(Transient("429", Some(7.seconds)), Sent)()
+    val f = Fixture(Transient("429", Some(7.seconds)), Sent())()
     f.deliverer.process(f.send(agent, owner))
     assert(f.clock.slept.toSeq == Seq(7.seconds))
   }
@@ -145,7 +154,7 @@ class DelivererTest extends AnyFlatSpec:
   }
 
   it should "be deferred within the TTL, with one notice, and delivered on a later round" in {
-    val f = Fixture(Permanent("down"), Permanent("down"), Sent)(settings = withTtl)
+    val f = Fixture(Permanent("down"), Permanent("down"), Sent())(settings = withTtl)
     val d = f.send(agent, phone)
     val start = f.clock.now()
     f.deliverer.process(d)
@@ -188,7 +197,7 @@ class DelivererTest extends AnyFlatSpec:
   }
 
   "a message" should "be truncated to the channel's limit with an ellipsis" in {
-    val f = Fixture(Sent)()
+    val f = Fixture(Sent())()
     f.deliverer.process(f.send(agent, phone, text = "x" * 5000))
     val text = f.telegram.sent.head._2
     assert(text.length == 4096)
@@ -204,7 +213,7 @@ class DelivererTest extends AnyFlatSpec:
   }
 
   "a final delivery" should "not be processed again" in {
-    val f = Fixture(Sent)()
+    val f = Fixture(Sent())()
     val d = f.send(agent, owner)
     f.deliverer.process(d)
     f.deliverer.process(d)

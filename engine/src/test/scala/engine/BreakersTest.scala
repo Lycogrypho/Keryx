@@ -22,10 +22,10 @@ class BreakersTest extends AnyFlatSpec:
     assert(!b.allows(tg, at(3)))
   }
 
-  it should "count only consecutive failures: a sent or a permanent outcome resets the count" in {
+  it should "count only consecutive failures: a sent or a permanent outcome resets them" in {
     val b = Breakers(threshold = 2, openFor = 1.minute)
     b.record(tg, Transient("reset", None), at(0))
-    b.record(tg, Sent, at(1))
+    b.record(tg, Sent(), at(1))
     assert(b.record(tg, Transient("reset", None), at(2)).isEmpty)
     b.record(tg, Permanent("blocked"), at(3))
     assert(b.record(tg, Transient("reset", None), at(4)).isEmpty)
@@ -37,7 +37,7 @@ class BreakersTest extends AnyFlatSpec:
     b.record(tg, Transient("reset", None), at(0))
     assert(!b.allows(tg, at(59_999)))
     assert(b.allows(tg, at(60_000)))
-    assert(b.record(tg, Sent, at(60_000)).contains(BreakerChange.Closed(tg)))
+    assert(b.record(tg, Sent(), at(60_000)).contains(BreakerChange.Closed(tg)))
     assert(b.allows(tg, at(60_001)))
   }
 

@@ -34,9 +34,13 @@ class TelegramApiTest extends AnyFlatSpec:
 
   "sendMessage" should "post the chat and the text to the bot's endpoint, and report it sent" in {
     val s = Stubbed(_ => ("""{"ok":true,"result":{"message_id":7}}""", 200))
-    assert(s.api.sendMessage("1001", "hi") == Sent)
+    assert(s.api.sendMessage("1001", "hi") == Sent(Some("7")))
     assert(s.requests.head.uri.toString == s"https://api.telegram.org/bot$token/sendMessage")
     assert(s.body(0) == ujson.Obj("chat_id" -> 1001, "text" -> "hi"))
+  }
+
+  it should "report a message sent even when the answer names no message ID" in {
+    assert(Stubbed(_ => ("ok", 200)).api.sendMessage("1001", "hi") == Sent(None))
   }
 
   it should "report a 403 (the user blocked the bot) and a 400 as permanent" in {
@@ -86,6 +90,13 @@ class TelegramApiTest extends AnyFlatSpec:
     assert(params.get("offset").contains("10"))
     assert(params.get("timeout").contains("30"))
     assert(s.requests.head.uri.path.last == "getUpdates")
+  }
+
+  it should "read which message a native reply answers" in {
+    val s = Stubbed(_ => ("""{"ok":true,"result":[
+      {"update_id":10,"message":{"message_id":9,"from":{"id":1001,"is_bot":false},"chat":{"id":1001,"type":"private"},
+       "reply_to_message":{"message_id":7,"text":"#0001 agent: hi"},"text":"yes"}}]}""", 200))
+    assert(s.api.getUpdates(10, 30).map(_.flatMap(_.message).map(_.replyTo)) == Right(Seq(Some("7"))))
   }
 
   it should "report a failed poll without the token" in {

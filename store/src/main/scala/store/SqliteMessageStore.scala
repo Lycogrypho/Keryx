@@ -53,8 +53,9 @@ final class SqliteMessageStore private (conn: Connection) extends MessageStore, 
   }
 
   def accept(envelope: Envelope, recipient: UserAlias): DeliveryId = transaction {
-    prepared("""INSERT OR IGNORE INTO message (id, created, sender, origin, recipient, via, kind, body, signature_key, signature)
-               |VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""".stripMargin) { st =>
+    prepared("""INSERT OR IGNORE INTO message
+               |(id, created, sender, origin, recipient, via, kind, body, signature_key, signature, in_reply_to)
+               |VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""".stripMargin) { st =>
       st.setString(1, envelope.id.value)
       st.setLong(2, envelope.received.epochMilli)
       st.setString(3, envelope.sender.value)
@@ -65,6 +66,7 @@ final class SqliteMessageStore private (conn: Connection) extends MessageStore, 
       st.setBytes(8, IArray.genericWrapArray(envelope.body.bytes).toArray)
       setOptionalString(st, 9, envelope.signature.map(_.keyId))
       setOptionalString(st, 10, envelope.signature.map(_.value))
+      setOptionalString(st, 11, envelope.inReplyTo.map(_.value))
       st.executeUpdate()
     }
     prepared("INSERT INTO delivery (message_id, recipient, state) VALUES (?, ?, 'accepted')") { st =>
@@ -106,7 +108,8 @@ final class SqliteMessageStore private (conn: Connection) extends MessageStore, 
 
   private val DeliverySelect =
     """SELECT d.id, d.recipient, d.state, d.channel, d.attempt, d.next_attempt, d.reason, d.deadline,
-      |m.id, m.created, m.sender, m.origin, m.recipient, m.via, m.kind, m.body, m.signature_key, m.signature
+      |m.id, m.created, m.sender, m.origin, m.recipient, m.via, m.kind, m.body, m.signature_key, m.signature,
+      |m.in_reply_to
       |FROM delivery d JOIN message m ON m.id = d.message_id""".stripMargin
 
   private def deliveries(where: String)(bind: PreparedStatement => Unit): List[DeliveryRecord] = locked {
@@ -136,7 +139,7 @@ final class SqliteMessageStore private (conn: Connection) extends MessageStore, 
     Envelope(Codec.messageId(rs.getString(first)), Codec.alias(rs.getString(first + 2)), Codec.channel(rs.getString(first + 3)),
              Codec.alias(rs.getString(first + 4)), optionalString(rs, first + 5).map(Codec.channel),
              Codec.kind(rs.getString(first + 6)), Body.bytes(IArray.unsafeFromArray(rs.getBytes(first + 7))), signature,
-             Timestamp.ofEpochMilli(rs.getLong(first + 1)))
+             Timestamp.ofEpochMilli(rs.getLong(first + 1)), optionalString(rs, first + 10).map(Codec.messageId))
 
   def delivery(id: DeliveryId): Option[DeliveryRecord] =
     deliveries("WHERE d.id = ?")(_.setLong(1, id.value)).headOption
@@ -148,7 +151,8 @@ final class SqliteMessageStore private (conn: Connection) extends MessageStore, 
     deliveries("WHERE d.state = 'deferred' AND d.next_attempt <= ? ORDER BY d.next_attempt, d.id")(_.setLong(1, now.epochMilli))
 
   def mailbox(owner: UserAlias, max: Int): Seq[MailboxItem] = locked {
-    prepared("""SELECT m.id, m.sender, m.origin, m.created, m.kind, m.body FROM delivery d JOIN message m ON m.id = d.message_id
+    prepared("""SELECT m.id, m.sender, m.origin, m.created, m.kind, m.body, m.in_reply_to
+               |FROM delivery d JOIN message m ON m.id = d.message_id
                |WHERE d.recipient = ? AND d.state = 'stored' AND d.acknowledged = 0
                |ORDER BY m.created, d.id LIMIT ?""".stripMargin) { st =>
       st.setString(1, owner.value)
@@ -156,7 +160,8 @@ final class SqliteMessageStore private (conn: Connection) extends MessageStore, 
       // `verified` is false until signatures are checked (F_0002).
       rows(st)(rs => MailboxItem(Codec.messageId(rs.getString(1)), Codec.alias(rs.getString(2)), false,
                                  Codec.channel(rs.getString(3)), Timestamp.ofEpochMilli(rs.getLong(4)),
-                                 Codec.kind(rs.getString(5)), Body.bytes(IArray.unsafeFromArray(rs.getBytes(6)))))
+                                 Codec.kind(rs.getString(5)), Body.bytes(IArray.unsafeFromArray(rs.getBytes(6))),
+                                 optionalString(rs, 7).map(Codec.messageId)))
     }
   }
 
@@ -177,6 +182,28 @@ final class SqliteMessageStore private (conn: Connection) extends MessageStore, 
                |WHERE d.recipient = ? AND d.state = 'stored' AND d.acknowledged = 0""".stripMargin) { st =>
       st.setString(1, owner.value)
       rows(st)(rs => MailboxUsage(rs.getInt(1), rs.getLong(2))).head
+    }
+  }
+
+  def deliveredAs(recipient: UserAlias, channel: ChannelKind, ref: String): Option[Original] = locked {
+    prepared("""SELECT m.id, m.sender FROM attempt a JOIN delivery d ON d.id = a.delivery_id JOIN message m ON m.id = d.message_id
+               |WHERE a.channel = ? AND a.detail = ? AND a.outcome = 'sent' AND d.recipient = ? AND m.kind = ?
+               |ORDER BY a.rowid DESC LIMIT 1""".stripMargin) { st =>
+      st.setString(1, channel.name)
+      st.setString(2, ref)
+      st.setString(3, recipient.value)
+      st.setString(4, Codec.kind(MessageKind.Message))
+      rows(st)(rs => Original(Codec.messageId(rs.getString(1)), Codec.alias(rs.getString(2)))).headOption
+    }
+  }
+
+  def received(recipient: UserAlias, id: MessageId): Boolean = locked {
+    prepared("""SELECT 1 FROM delivery d JOIN message m ON m.id = d.message_id
+               |WHERE d.message_id = ? AND d.recipient = ? AND m.kind = ? LIMIT 1""".stripMargin) { st =>
+      st.setString(1, id.value)
+      st.setString(2, recipient.value)
+      st.setString(3, Codec.kind(MessageKind.Message))
+      rows(st)(_ => ()).nonEmpty
     }
   }
 
@@ -272,13 +299,13 @@ private[store] object Codec:
     case (other, _)                                               => corrupt("delivery state", other)
 
   def outcome(o: DeliveryOutcome): OutcomeRow = o match
-    case DeliveryOutcome.Sent             => OutcomeRow("sent", None, None)
+    case DeliveryOutcome.Sent(ref)        => OutcomeRow("sent", ref, None)
     case DeliveryOutcome.Transient(r, ra) => OutcomeRow("transient", Some(r), ra.map(_.toMillis))
     case DeliveryOutcome.Permanent(r)     => OutcomeRow("permanent", Some(r), None)
     case DeliveryOutcome.Ambiguous(r)     => OutcomeRow("ambiguous", Some(r), None)
 
   def outcome(r: OutcomeRow): DeliveryOutcome = r.name match
-    case "sent"      => DeliveryOutcome.Sent
+    case "sent"      => DeliveryOutcome.Sent(r.detail)
     case "transient" => DeliveryOutcome.Transient(r.detail.getOrElse(""), r.retryAfterMs.map(_.millis))
     case "permanent" => DeliveryOutcome.Permanent(r.detail.getOrElse(""))
     case "ambiguous" => DeliveryOutcome.Ambiguous(r.detail.getOrElse(""))

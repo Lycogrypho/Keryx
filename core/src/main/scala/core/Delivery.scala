@@ -30,8 +30,9 @@ enum DeliveryState:
 
 /** What one attempt on one channel produced (DN7). */
 enum DeliveryOutcome:
-  /** Accepted by the channel's network. */
-  case Sent
+  /** Accepted by the channel's network.
+   *  @param ref the channel's own ID of the message, if it gave one: a native reply names it (DN6) */
+  case Sent(ref: Option[String] = None)
   /** Failed in a way that may pass: a timeout, a reset, a 5xx, a rate limit.
    *  @param reason     what happened
    *  @param retryAfter how long the channel asked to wait, if it said */

@@ -38,8 +38,26 @@ class SqliteMessageStoreTest extends AnyFlatSpec with BeforeAndAfter:
     Envelope(id(n), owner, ChannelKind.Telegram, to, None, MessageKind.Message, Body.text(text), None, at(received))
 
   "opening a store" should "create the schema once, and not re-apply it on reopen" in {
-    withStore(s => assert(s.schemaVersion == 1))
-    withStore(s => assert(s.schemaVersion == 1))
+    withStore(s => assert(s.schemaVersion == 2))
+    withStore(s => assert(s.schemaVersion == 2))
+  }
+
+  it should "upgrade a version 1 database, keeping its messages" in {
+    val sql = String(getClass.getResourceAsStream("/it/grypho/scala/keryx/store/migrations/001.sql").readAllBytes(), "UTF-8")
+    val v1  = sql.linesIterator.filterNot(_.startsWith("--")).mkString("\n").split(';').map(_.trim).filter(_.nonEmpty)
+    val rows = Seq("CREATE TABLE schema_version (version INTEGER NOT NULL)", "INSERT INTO schema_version VALUES (1)",
+      s"INSERT INTO message VALUES ('${id(1).value}', 1000, 'owner', 'telegram', 'agent', NULL, 'message', x'6869', NULL, NULL)",
+      s"INSERT INTO delivery (message_id, recipient, state) VALUES ('${id(1).value}', 'agent', 'stored')")
+    val conn = org.sqlite.JDBC.createConnection(s"jdbc:sqlite:$dbFile", java.util.Properties())
+    try
+      val st = conn.createStatement()
+      (v1.toSeq ++ rows).foreach(st.executeUpdate)
+    finally conn.close()
+    withStore { s =>
+      assert(s.schemaVersion == 2)
+      assert(s.mailbox(agent, 10).map(i => (i.body.asText, i.inReplyTo)) == Seq(("hi", None)))
+      assert(s.received(agent, id(1)))
+    }
   }
 
   it should "turn on write-ahead logging" in {
@@ -48,7 +66,8 @@ class SqliteMessageStoreTest extends AnyFlatSpec with BeforeAndAfter:
 
   "an accepted message" should "round-trip with every field" in {
     val e = Envelope(id(1), owner, ChannelKind.Mcp, agent, Some(ChannelKind.Telegram), MessageKind.Status,
-                     Body.text("κῆρυξ"), Some(Signature("key-1", "c2ln")), at(1234))
+                     Body.text("κῆρυξ"), Some(Signature("key-1", "c2ln")), at(1234),
+                     inReplyTo = Some(id(9)))
     withStore { s =>
       val d = s.accept(e, agent)
       assert(s.delivery(d) == Some(DeliveryRecord(d, e, agent, DeliveryState.Accepted, None, Nil)))
@@ -82,7 +101,7 @@ class SqliteMessageStoreTest extends AnyFlatSpec with BeforeAndAfter:
   }
 
   "every attempt outcome" should "round-trip, in the order recorded" in {
-    val outcomes = Seq(DeliveryOutcome.Sent, DeliveryOutcome.Transient("429", Some(30.seconds)),
+    val outcomes = Seq(DeliveryOutcome.Sent(), DeliveryOutcome.Sent(Some("77")), DeliveryOutcome.Transient("429", Some(30.seconds)),
                        DeliveryOutcome.Transient("reset", None), DeliveryOutcome.Permanent("403 blocked"),
                        DeliveryOutcome.Ambiguous("timeout after send"))
     val attempts = outcomes.zipWithIndex.map((o, n) => Attempt(ChannelKind.Telegram, n + 1, at(100 + n), o)).toList
@@ -148,6 +167,45 @@ class SqliteMessageStoreTest extends AnyFlatSpec with BeforeAndAfter:
       s.acknowledge(agent, Seq(id(50)))
       assert(s.mailboxUsage(agent) == MailboxUsage(1, "κῆ".getBytes("UTF-8").length))
       assert(s.mailboxUsage(owner) == MailboxUsage(0, 0))
+    }
+  }
+
+  it should "say which message an item answers" in {
+    withStore { s =>
+      s.update(s.accept(envelope(52).copy(inReplyTo = Some(id(51))), agent), DeliveryState.Stored)
+      assert(s.mailbox(agent, 1).map(_.inReplyTo) == Seq(Some(id(51))))
+    }
+  }
+
+  "a channel's message ID" should "lead its recipient, and nobody else, to the message and its sender" in {
+    withStore { s =>
+      val d = s.accept(envelope(70), agent)
+      s.recordAttempt(d, Attempt(ChannelKind.Telegram, 1, at(1), DeliveryOutcome.Ambiguous("77")))
+      assert(s.deliveredAs(agent, ChannelKind.Telegram, "77").isEmpty)
+      s.recordAttempt(d, Attempt(ChannelKind.Telegram, 2, at(2), DeliveryOutcome.Sent(Some("77"))))
+      assert(s.deliveredAs(agent, ChannelKind.Telegram, "77").contains(Original(id(70), owner)))
+      assert(s.deliveredAs(agent, ChannelKind.Telegram, "78").isEmpty)
+      assert(s.deliveredAs(agent, ChannelKind.Mcp, "77").isEmpty)
+      assert(s.deliveredAs(owner, ChannelKind.Telegram, "77").isEmpty)
+    }
+  }
+
+  it should "lead nowhere for a status" in {
+    withStore { s =>
+      val d = s.accept(envelope(71).copy(kind = MessageKind.Status), agent)
+      s.recordAttempt(d, Attempt(ChannelKind.Telegram, 1, at(1), DeliveryOutcome.Sent(Some("77"))))
+      assert(s.deliveredAs(agent, ChannelKind.Telegram, "77").isEmpty)
+      assert(!s.received(agent, id(71)))
+    }
+  }
+
+  "a received message" should "be known to its recipient only, also once acknowledged" in {
+    withStore { s =>
+      s.update(s.accept(envelope(72), agent), DeliveryState.Stored)
+      s.acknowledge(agent, Seq(id(72)))
+      assert(s.received(agent, id(72)))
+      assert(!s.received(owner, id(72)))
+      assert(!s.received(agent, id(73)))
     }
   }
 

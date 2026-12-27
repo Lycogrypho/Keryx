@@ -39,7 +39,7 @@ object BreakerState:
   def next(state: BreakerState, outcome: DeliveryOutcome, now: Timestamp, threshold: Int,
            openFor: FiniteDuration): BreakerState =
     (outcome, state) match
-      case (Sent | Permanent(_), _)            => Closed(0)
+      case (Sent(_) | Permanent(_), _)            => Closed(0)
       case (_, Closed(f)) if f + 1 < threshold => Closed(f + 1)
       case _                                   => Open(now + openFor)
 

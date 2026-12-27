@@ -14,14 +14,16 @@ object Render:
   /** What starts a status sent over a push channel, so it is not taken for a user's message. */
   val StatusPrefix: String = ChatCommand.ReplyPrefix
 
-  /** A message as a push channel shows it: its short ID and its sender, then the text; a status
-   *  with its prefix.
+  /** A message as a push channel shows it: its short ID, its sender and the message it answers, if
+   *  any, then the text; a status with its prefix.
    *  @param envelope the message
    *  @param kind     the channel, for its limit
    *  @return the text, within the limit */
   def message(envelope: Envelope, kind: ChannelKind): String =
     val text = envelope.kind match
-      case MessageKind.Message => s"${envelope.id.short} ${envelope.sender.value}: ${envelope.body.asText}"
+      case MessageKind.Message =>
+        val re = envelope.inReplyTo.fold("")(o => s" (re ${o.short})")
+        s"${envelope.id.short} ${envelope.sender.value}$re: ${envelope.body.asText}"
       case MessageKind.Status  => StatusPrefix + envelope.body.asText
     fit(text, kind.textLimit)
 

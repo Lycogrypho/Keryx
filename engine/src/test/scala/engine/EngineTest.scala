@@ -54,6 +54,34 @@ class EngineTest extends AnyFlatSpec:
     assert(relay.acknowledge(agent.alias, Seq(CountingIds.id(1))) == 1)
   }
 
+  "a reply" should "keep the reference to a message its sender received" in {
+    val store = MemoryStore()
+    val relay = EngineRelay(router, store, _ => true, CountingIds(), ManualClock())
+    relay.send(owner.alias, ChannelKind.Telegram, "agent", None, "question?")
+    val answer = relay.send(agent.alias, ChannelKind.Mcp, "owner", None, "answer", Some(CountingIds.id(1)))
+    assert(answer == Right(CountingIds.id(2)))
+    assert(store.all.last.envelope.inReplyTo.contains(CountingIds.id(1)))
+  }
+
+  it should "be refused, storing nothing, when its sender never received the message" in {
+    val store = MemoryStore()
+    val relay = EngineRelay(router, store, _ => true, CountingIds(), ManualClock())
+    relay.send(owner.alias, ChannelKind.Telegram, "agent", None, "question?")
+    assert(relay.send(owner.alias, ChannelKind.Telegram, "agent", None, "x", Some(CountingIds.id(1))) ==
+      Left(EngineRelay.UnknownOriginal))
+    assert(store.all.size == 1)
+  }
+
+  "a channel's message ID" should "lead the recipient to the original" in {
+    val store = MemoryStore()
+    val relay = EngineRelay(router, store, _ => true, CountingIds(), ManualClock())
+    relay.send(agent.alias, ChannelKind.Mcp, "owner", None, "hi")
+    store.recordAttempt(store.all.head.id,
+                        Attempt(ChannelKind.Telegram, 1, ManualClock().now(), DeliveryOutcome.Sent(Some("77"))))
+    assert(relay.original(owner.alias, ChannelKind.Telegram, "77").contains(Original(CountingIds.id(1), agent.alias)))
+    assert(relay.original(agent.alias, ChannelKind.Telegram, "77").isEmpty)
+  }
+
   /** Waits up to five seconds for a condition the engine's threads make true. */
   private def eventually(condition: => Boolean): Unit =
     val deadline = System.nanoTime() + 5.seconds.toNanos

@@ -82,13 +82,13 @@ claude mcp add --transport http keryx http://127.0.0.1:8080/mcp --header "Author
 
 | Tool               | What it does                                                                    |
 |--------------------|---------------------------------------------------------------------------------|
-| `send(to, text, via?)` | Sends `text` to the user `to`. Answers `accepted #xxxx`; the outcome arrives later in the mailbox. |
+| `send(to, text, via?, reply_to?)` | Sends `text` to the user `to`. Answers `accepted #xxxx`; the outcome arrives later in the mailbox. `reply_to` is the `id` of the mailbox message you are answering. |
 | `recipients()`     | Lists the users you may write to.                                               |
 | `mailbox(max?)`    | Returns unacknowledged messages and statuses, oldest first: 20 by default, at most 100. |
 | `ack(ids)`         | Removes handled items from the mailbox.                                         |
 
 An item stays in the mailbox until it is acknowledged, so a client that stops halfway reads it
-again.
+again. An item that answers a message has `in_reply_to`, the short ID of that message.
 
 ## Use Keryx from Telegram
 
@@ -99,6 +99,11 @@ Start a chat with the bot first: a bot can write only to users who have written 
 | `/to <alias> [via <channel>] <text>` | Sends `text` to the user `alias` |
 | `/who`                               | Lists the users you may write to |
 | `/help`                              | Shows the commands               |
+
+To answer a message Keryx relayed to you, use Telegram's Reply and type your text without a command:
+it goes to the message's sender. With `/to`, a reply goes to the user you name. Either way the
+recipient sees the short ID of the message you answered, for example `#a1b2 anna (re #c3d4): yes`.
+Keryx can place only messages it relayed over Telegram, not its own replies and statuses.
 
 Keryx answers only users in its configuration, and only in private chats. Its own replies start
 with `keryx: `.

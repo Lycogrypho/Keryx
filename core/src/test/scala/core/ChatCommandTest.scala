@@ -37,9 +37,13 @@ class ChatCommandTest extends AnyFlatSpec:
     assert(parse("/start") == Help)
   }
 
-  "other text" should "be invalid, with the reason" in {
-    assert(parse("hello") == Invalid("not a command"))
+  "an unknown command" should "be invalid, with the reason" in {
     assert(parse("/delete everything") == Invalid("unknown command /delete"))
+  }
+
+  "other text" should "be plain, for a native reply to use" in {
+    assert(parse(" hello\nthere ") == Plain("hello\nthere"))
+    assert(parse("") == Plain(""))
   }
 
   "the usage" should "show the three commands" in {

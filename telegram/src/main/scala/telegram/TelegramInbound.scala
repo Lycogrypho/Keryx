@@ -29,26 +29,44 @@ final class TelegramInbound(identify: ChannelIdentity => Option[UserAlias], rela
     else
       identify(ChannelIdentity(ChannelKind.Telegram, m.fromId.toString)) match
         case None       => ignored(s"telegram: stranger ${m.fromId}")
-        case Some(user) => serve(user, m.chatId.toString, m.text.getOrElse(""))
+        case Some(user) => serve(user, m)
   }
 
-  private def serve(user: UserAlias, chat: String, text: String): Unit =
-    def answer(s: String): Unit = reply(chat, ChatCommand.ReplyPrefix + s)
-    ChatCommand.parse(text) match
+  private def serve(user: UserAlias, m: IncomingMessage): Unit =
+    def answer(s: String): Unit  = reply(m.chatId.toString, ChatCommand.ReplyPrefix + s)
+    def explain(s: String): Unit = if usageDue(user) then answer(s)
+    def original                 = m.replyTo.flatMap(relay.original(user, ChannelKind.Telegram, _))
+    ChatCommand.parse(m.text.getOrElse("")) match
       case ChatCommand.Send(to, via, body) =>
-        answer(relay.send(user, ChannelKind.Telegram, to, via, body).fold(identity, id => s"accepted ${id.short}"))
+        answer(relay.send(user, ChannelKind.Telegram, to, via, body, original.map(_.id))
+          .fold(identity, id => s"accepted ${id.short}"))
+      case ChatCommand.Plain(body) if m.replyTo.isDefined =>
+        original match
+          case Some(o) =>
+            // The sender named nobody, so the answer says who gets the message.
+            answer(relay.send(user, ChannelKind.Telegram, o.sender.value, None, body, Some(o.id))
+              .fold(identity, id => s"accepted ${id.short} for ${o.sender.value}"))
+          case None => explain(TelegramInbound.UnknownOriginal)
+      case ChatCommand.Plain(_) => explain(s"not a command. ${ChatCommand.Usage}")
       case ChatCommand.Who =>
         val names = relay.recipients(user).map(_.value)
         answer(if names.isEmpty then "you may write to nobody" else s"you may write to ${names.mkString(", ")}")
       case ChatCommand.Help => answer(ChatCommand.Usage)
-      case ChatCommand.Invalid(reason) =>
-        if usageDue(user) then answer(s"$reason. ${ChatCommand.Usage}")
+      case ChatCommand.Invalid(reason) => explain(s"$reason. ${ChatCommand.Usage}")
 
-  /** Whether the user may get another usage reply: at most one a minute, so Keryx cannot be made to
-   *  answer every line of a flood. */
+  /** Whether the user may get another usage reply or explanation: at most one a minute, so Keryx
+   *  cannot be made to answer every line of a flood, nor loop with a bot that replies to it. */
   private def usageDue(user: UserAlias): Boolean = synchronized {
     val now = clock.now()
     val due = lastUsage.get(user).forall(last => !now.isBefore(last + 1.minute))
     if due then lastUsage(user) = now
     due
   }
+
+/** The texts of [[TelegramInbound]]. */
+object TelegramInbound:
+
+  /** The answer to a native reply whose message Keryx cannot place: a status, a usage reply, or a
+   *  message it has no Telegram ID for. */
+  val UnknownOriginal: String =
+    "this is not a relayed message I can place, so your reply was not sent; use /to <alias> <text>"

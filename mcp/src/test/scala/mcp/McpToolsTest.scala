@@ -23,10 +23,13 @@ class McpToolsTest extends AnyFlatSpec:
     val sent  = mutable.Buffer.empty[(UserAlias, ChannelKind, String, Option[ChannelKind], String)]
     val asked = mutable.Buffer.empty[Int]
     val acked = mutable.Buffer.empty[Seq[MessageId]]
+    val replied = mutable.Buffer.empty[Option[MessageId]]
     def send(sender: UserAlias, origin: ChannelKind, to: String, via: Option[ChannelKind],
-             text: String): Either[String, MessageId] =
+             text: String, inReplyTo: Option[MessageId] = None): Either[String, MessageId] =
       sent += ((sender, origin, to, via, text))
+      replied += inReplyTo
       answer
+    def original(reader: UserAlias, channel: ChannelKind, ref: String): Option[Original] = None
     def recipients(sender: UserAlias): Seq[UserAlias] = Seq(agent, owner)
     def mailbox(who: UserAlias, max: Int): Seq[MailboxItem] =
       asked += max
@@ -57,6 +60,18 @@ class McpToolsTest extends AnyFlatSpec:
     val relay = FakeRelay()
     McpTools(relay).call("send", agent, Map("to" -> "owner", "text" -> "hi", "via" -> "Telegram"))
     assert(relay.sent.head._4.contains(ChannelKind.Telegram))
+  }
+
+  it should "take the message it answers, by its ID" in {
+    val relay = FakeRelay()
+    val tools = McpTools(relay)
+    val args  = Map("to" -> "owner", "text" -> "yes")
+    tools.call("send", agent, args)
+    tools.call("send", agent, args + ("reply_to" -> CountingIds.id(7).value))
+    assert(relay.replied.toSeq == Seq(None, Some(CountingIds.id(7))))
+    assert(error(tools.call("send", agent, args + ("reply_to" -> "#0007"))).contains("reply_to"))
+    assert(error(tools.call("send", agent, args + ("reply_to" -> Integer.valueOf(7)))).contains("reply_to"))
+    assert(relay.sent.size == 2)
   }
 
   it should "refuse an unknown channel, a missing or non-text argument and an unknown argument" in {
@@ -90,6 +105,11 @@ class McpToolsTest extends AnyFlatSpec:
     assert(items.head == Map("id" -> CountingIds.id(1).value, "short" -> "#0001", "from" -> "owner",
                              "verified" -> false, "channel" -> "telegram", "received" -> "1970-01-01T00:00:00Z",
                              "kind" -> "message", "text" -> "m1"))
+  }
+
+  it should "name the message an item answers by its short ID, the one `send` gave" in {
+    val relay = FakeRelay(items = Seq(item(2, "yes").copy(inReplyTo = Some(CountingIds.id(1)))))
+    assert(McpTools(relay).call("mailbox", owner, Map.empty).text.contains("\"in_reply_to\":\"#0001\""))
   }
 
   it should "take 20 items by default and refuse a maximum outside 1 to 100" in {

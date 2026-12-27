@@ -12,6 +12,9 @@ enum ChatCommand:
   case Who
   /** Show the usage. */
   case Help
+  /** Text that is not a command: the answer when it is a native reply, else worth the usage reply.
+   *  @param text the text */
+  case Plain(text: String)
   /** Not a command Keryx understands.
    *  @param reason why, for the usage reply */
   case Invalid(reason: String)
@@ -24,7 +27,8 @@ object ChatCommand:
 
   /** The usage reply. */
   val Usage: String =
-    "/to <alias> [via <channel>] <text> sends a message; /who lists whom you may write to; /help shows this."
+    "/to <alias> [via <channel>] <text> sends a message; a reply to a relayed message goes to its sender; " +
+    "/who lists whom you may write to; /help shows this."
 
   private val Words  = """(?s)(\S+)\s*(.*)""".r
   private val NoText = "write the text after the recipient: /to <alias> [via <channel>] <text>"
@@ -40,7 +44,7 @@ object ChatCommand:
           case "/who"             => Who
           case "/help" | "/start" => Help
           case other              => Invalid(s"unknown command $other")
-      case _ => Invalid("not a command")
+      case other => Plain(other)
 
   private def send(rest: String): ChatCommand = rest match
     case Words(to, afterTo) =>

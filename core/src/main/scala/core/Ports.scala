@@ -68,18 +68,39 @@ trait MessageStore:
    *  @return its unacknowledged items and their bytes */
   def mailboxUsage(owner: UserAlias): MailboxUsage
 
+  /** The message, not a status, that a channel delivered to a recipient under its own ID.
+   *  @param recipient who received it
+   *  @param channel   the channel
+   *  @param ref       the channel's ID of the message, as `DeliveryOutcome.Sent` gave it
+   *  @return the message, or `None` if that recipient received none under this ID */
+  def deliveredAs(recipient: UserAlias, channel: ChannelKind, ref: String): Option[Original]
+
+  /** Whether a message, not a status, was addressed to a recipient, acknowledged or not.
+   *  @param recipient the recipient
+   *  @param id        the message */
+  def received(recipient: UserAlias, id: MessageId): Boolean
+
 /** What the channels' inbound sides call: relaying a message, and a pull user's mailbox (DN3). The
  *  MCP and Telegram modules see only `core`, so this port is their way into the engine. */
 trait Relay:
 
   /** Accepts a message for relaying.
-   *  @param sender the sender, already identified
-   *  @param origin the channel the request came in on
-   *  @param to     the recipient as the sender wrote it
-   *  @param via    the channel the sender asked for, if any
-   *  @param text   the message
+   *  @param sender    the sender, already identified
+   *  @param origin    the channel the request came in on
+   *  @param to        the recipient as the sender wrote it
+   *  @param via       the channel the sender asked for, if any
+   *  @param text      the message
+   *  @param inReplyTo the message it answers, if any; the sender must have received it
    *  @return the message's ID, or the error text for the sender */
-  def send(sender: UserAlias, origin: ChannelKind, to: String, via: Option[ChannelKind], text: String): Either[String, MessageId]
+  def send(sender: UserAlias, origin: ChannelKind, to: String, via: Option[ChannelKind], text: String,
+           inReplyTo: Option[MessageId] = None): Either[String, MessageId]
+
+  /** The message a native reply on a channel refers to.
+   *  @param reader  who replies: only a message this user received is found
+   *  @param channel the channel
+   *  @param ref     the channel's own ID of the message replied to
+   *  @return the message, or `None` if Keryx does not know it */
+  def original(reader: UserAlias, channel: ChannelKind, ref: String): Option[Original]
 
   /** The recipients a sender may address, in alias order.
    *  @param sender the sender

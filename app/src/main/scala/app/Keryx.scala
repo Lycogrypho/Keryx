@@ -91,8 +91,8 @@ object Keryx:
       val poller = telegram.map { (settings, api) =>
         def reply(chat: String, text: String): Unit =
           api.sendMessage(chat, Render.fit(text, ChannelKind.Telegram.textLimit)) match
-            case DeliveryOutcome.Sent => ()
-            case other                => log.log(System.Logger.Level.WARNING, s"telegram reply not sent: $other")
+            case DeliveryOutcome.Sent(_) => ()
+            case other                   => log.log(System.Logger.Level.WARNING, s"telegram reply not sent: $other")
         val inbound = TelegramInbound(config.directory.identify, relay, reply, ignored.ignored, settings.allowBots, clock)
         val p       = TelegramPoller(offset => api.getUpdates(offset, PollSeconds), inbound.handle)
         (p, Thread.ofVirtual().name("keryx-telegram").start(() => p.run()))

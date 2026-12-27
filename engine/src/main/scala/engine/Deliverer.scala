@@ -74,10 +74,10 @@ final class Deliverer(store: MessageStore, directory: Directory, adapters: Map[C
 
   /** Puts the message in the recipient's mailbox, if it has room. */
   private def keep(record: DeliveryRecord, kind: ChannelKind): Either[String, DeliveryState] =
-    val outcome = if fits(record.recipient, record.envelope.body) then Sent else Permanent("mailbox full")
+    val outcome = if fits(record.recipient, record.envelope.body) then Sent() else Permanent("mailbox full")
     store.recordAttempt(record.id, Attempt(kind, 1, clock.now(), outcome))
     outcome match
-      case Sent              => Right(DeliveryState.Stored)
+      case Sent(_)           => Right(DeliveryState.Stored)
       case Permanent(reason) => Left(reason)
       case _                 => Left("mailbox unavailable")
 
@@ -95,7 +95,7 @@ final class Deliverer(store: MessageStore, directory: Directory, adapters: Map[C
     store.recordAttempt(record.id, Attempt(channel.kind, n, now, outcome))
     breakers.record(channel.kind, outcome, now).foreach(change => log.log(System.Logger.Level.WARNING, change.toString))
     outcome match
-      case Sent              => Right(DeliveryState.Delivered(channel.kind))
+      case Sent(_)           => Right(DeliveryState.Delivered(channel.kind))
       case Permanent(reason) => Left(reason)
       case Transient(reason, after) =>
         retryWait(n, after).filter(_ => breakers.allows(channel.kind, now)) match
@@ -162,5 +162,5 @@ final class Deliverer(store: MessageStore, directory: Directory, adapters: Map[C
                 identity <- sender.channels.find(_.kind == envelope.origin)
               do
                 sendOnce(adapter, identity, Render.status(status, envelope.origin)) match
-                  case Sent  => ()
-                  case other => log.log(System.Logger.Level.WARNING, s"status to ${sender.alias.value} not sent: $other")
+                  case Sent(_) => ()
+                  case other   => log.log(System.Logger.Level.WARNING, s"status to ${sender.alias.value} not sent: $other")

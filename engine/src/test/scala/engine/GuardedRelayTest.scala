@@ -23,12 +23,14 @@ class GuardedRelayTest extends AnyFlatSpec:
     var refusing = false
     private val ids = CountingIds()
     def send(sender: UserAlias, origin: ChannelKind, to: String, via: Option[ChannelKind],
-             text: String): Either[String, MessageId] =
+             text: String, inReplyTo: Option[MessageId] = None): Either[String, MessageId] =
       if refusing then Left("the recipient has no telegram channel")
       else if recipients(sender).exists(_.value == to) then
         sent += ((sender, to, text))
         Right(ids.next())
       else Left(RouteError.UnknownRecipientText)
+    def original(reader: UserAlias, channel: ChannelKind, ref: String): Option[Original] =
+      Option.when(ref == "77")(Original(CountingIds.id(7), reader))
     def recipients(sender: UserAlias): Seq[UserAlias] = Seq(other, owner)
     def mailbox(owner: UserAlias, max: Int): Seq[MailboxItem] = Nil
     def acknowledge(owner: UserAlias, ids: Seq[MessageId]): Int = ids.size
@@ -88,6 +90,14 @@ class GuardedRelayTest extends AnyFlatSpec:
     assert(inner.sent.size == 3)
   }
 
+  it should "take the same answer to two messages as two messages" in {
+    val (relay, _, _) = guarded()
+    def yes(to: Int) = relay.send(agent, ChannelKind.Mcp, "owner", None, "yes", Some(CountingIds.id(to)))
+    assert(yes(1).isRight)
+    assert(yes(2).isRight)
+    assert(yes(1).left.exists(_.contains("duplicate")))
+  }
+
   it should "not count as relayed a message the relay refused" in {
     val (relay, inner, _) = guarded()
     inner.refusing = true
@@ -106,4 +116,5 @@ class GuardedRelayTest extends AnyFlatSpec:
     val (relay, _, _) = guarded()
     assert(relay.recipients(agent) == Seq(other, owner))
     assert(relay.acknowledge(agent, Seq(CountingIds.id(1))) == 1)
+    assert(relay.original(agent, ChannelKind.Telegram, "77").contains(Original(CountingIds.id(7), agent)))
   }

@@ -49,6 +49,22 @@ class KeryxTest extends AnyFlatSpec:
       assert(!stopping.isAlive, "stop() did not return")
   }
 
+  it should "tell the sender which of its messages is answered" in {
+    val keryx = Keryx.start(configIn(Files.createTempDirectory("keryx-app")), noSecrets)
+    try
+      val agent = McpTestClient(keryx.httpPort, Some("agent-token"))
+      val other = McpTestClient(keryx.httpPort, Some("other-token"))
+      val short = agent.call("send", Map("to" -> "other", "text" -> "ready?"))._1.stripPrefix("accepted ")
+      val id    = "\"id\":\"([0-9a-f]{32})\"".r
+      eventually(other.call("mailbox", Map.empty)._1.contains("ready?"))
+      val asked = id.findFirstMatchIn(other.call("mailbox", Map.empty)._1).map(_.group(1)).getOrElse(fail("no id"))
+      val (answer, isError) = other.call("send", Map("to" -> "agent", "text" -> "yes", "reply_to" -> asked))
+      assert(!isError, answer)
+      eventually(agent.call("mailbox", Map.empty)._1.contains(s"\"in_reply_to\":\"$short\""))
+      assert(agent.call("send", Map("to" -> "other", "text" -> "x", "reply_to" -> asked))._2)
+    finally keryx.stop()
+  }
+
   it should "refuse an MCP client without a token" in {
     val keryx = Keryx.start(configIn(Files.createTempDirectory("keryx-app")), noSecrets)
     try assert(McpTestClient(keryx.httpPort, None).rpc("tools/list", Map.empty)._1 == 401)

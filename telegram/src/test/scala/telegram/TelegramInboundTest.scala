@@ -18,10 +18,14 @@ class TelegramInboundTest extends AnyFlatSpec:
 
   private final class FakeRelay(answer: Either[String, MessageId] = Right(CountingIds.id(1))) extends Relay:
     val sent = mutable.Buffer.empty[(UserAlias, ChannelKind, String, Option[ChannelKind], String)]
+    val replied = mutable.Buffer.empty[Option[MessageId]]
     def send(sender: UserAlias, origin: ChannelKind, to: String, via: Option[ChannelKind],
-             text: String): Either[String, MessageId] =
+             text: String, inReplyTo: Option[MessageId] = None): Either[String, MessageId] =
       sent += ((sender, origin, to, via, text))
+      replied += inReplyTo
       answer
+    def original(reader: UserAlias, channel: ChannelKind, ref: String): Option[Original] =
+      Option.when(reader == owner && channel == ChannelKind.Telegram && ref == "77")(Original(CountingIds.id(7), agent))
     def recipients(sender: UserAlias): Seq[UserAlias] = Seq(agent, owner)
     def mailbox(who: UserAlias, max: Int): Seq[MailboxItem] = Nil
     def acknowledge(who: UserAlias, ids: Seq[MessageId]): Int = 0
@@ -35,8 +39,10 @@ class TelegramInboundTest extends AnyFlatSpec:
     val inbound = TelegramInbound(known.get, relay, (chat, text) => replies += (chat -> text), ignored += _,
                                   allowBots, clock)
 
-    def from(id: Long, text: String, isBot: Boolean = false, privateChat: Boolean = true): Unit =
-      inbound.handle(Update(1, Some(IncomingMessage(id, isBot, if privateChat then id else -9, privateChat, Some(text)))))
+    def from(id: Long, text: String, isBot: Boolean = false, privateChat: Boolean = true,
+             replyTo: Option[String] = None): Unit =
+      inbound.handle(Update(1, Some(IncomingMessage(id, isBot, if privateChat then id else -9, privateChat, Some(text),
+                                                    replyTo))))
 
   "a known user's /to" should "go to the relay, and the answer back to the chat" in {
     val relay = FakeRelay()
@@ -50,6 +56,38 @@ class TelegramInboundTest extends AnyFlatSpec:
     val f = Fixture(FakeRelay(Left(RouteError.UnknownRecipientText)))
     f.from(1001, "/to ghost hi")
     assert(f.replies.toSeq == Seq("1001" -> "keryx: unknown recipient"))
+  }
+
+  "a native reply" should "go to the sender of the message it answers, without /to" in {
+    val relay = FakeRelay()
+    val f     = Fixture(relay)
+    f.from(1001, "yes, go on", replyTo = Some("77"))
+    assert(relay.sent.toSeq == Seq((owner, ChannelKind.Telegram, "agent", None, "yes, go on")))
+    assert(relay.replied.toSeq == Seq(Some(CountingIds.id(7))))
+    assert(f.replies.toSeq == Seq("1001" -> "keryx: accepted #0001 for agent"))
+  }
+
+  it should "go to the recipient /to names, keeping the reference" in {
+    val relay = FakeRelay()
+    Fixture(relay).from(1001, "/to owner look at this", replyTo = Some("77"))
+    assert(relay.sent.map(_._3).toSeq == Seq("owner"))
+    assert(relay.replied.toSeq == Seq(Some(CountingIds.id(7))))
+  }
+
+  it should "get an explanation, at most once a minute, when Keryx does not know the message" in {
+    val relay = FakeRelay()
+    val f     = Fixture(relay)
+    f.from(1001, "yes", replyTo = Some("5"))
+    f.from(1001, "yes", replyTo = Some("5"))
+    assert(relay.sent.isEmpty)
+    assert(f.replies.size == 1)
+    assert(f.replies.head._2.contains("/to"))
+  }
+
+  "/to in reply to an unknown message" should "be relayed without a reference" in {
+    val relay = FakeRelay()
+    Fixture(relay).from(1001, "/to agent hi", replyTo = Some("5"))
+    assert(relay.replied.toSeq == Seq(None))
   }
 
   "/who" should "list the recipients" in {

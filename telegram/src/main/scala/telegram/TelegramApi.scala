@@ -14,9 +14,10 @@ import scala.util.control.NonFatal
  *  @param isBot       whether the sender is a bot
  *  @param chatId      the chat it was written in
  *  @param privateChat whether that chat is a private chat with the bot
- *  @param text        its text, if it has one (a sticker or a photo has none) */
+ *  @param text        its text, if it has one (a sticker or a photo has none)
+ *  @param replyTo     Telegram's ID of the message it replies to, if it is a native reply */
 final case class IncomingMessage(fromId: Long, isBot: Boolean, chatId: Long, privateChat: Boolean,
-                                 text: Option[String])
+                                 text: Option[String], replyTo: Option[String] = None)
 
 /** One update from `getUpdates`.
  *  @param id      its ID, for the next poll's offset
@@ -63,7 +64,7 @@ final class TelegramApi(token: String, backend: SyncBackend, base: String = "htt
       .response(asStringAlways)
     attempt(request) match
       case Left(failure)                => failure
-      case Right((200, _))              => Sent
+      case Right((200, json))           => Sent(json.flatMap(j => Try(TelegramApi.messageId(j("result"))).toOption))
       case Right((429, json))           => Transient(TelegramApi.describe(429, json), TelegramApi.retryAfter(json))
       case Right((code, json)) if code >= 500 => Transient(TelegramApi.describe(code, json), None)
       case Right((code, json))          => Permanent(TelegramApi.describe(code, json))
@@ -89,6 +90,9 @@ object TelegramApi:
   private def retryAfter(json: Option[ujson.Value]): Option[FiniteDuration] =
     json.flatMap(j => Try(j("parameters")("retry_after").num.toLong.seconds).toOption)
 
+  /** The ID of a message object, as text. */
+  private def messageId(m: ujson.Value): String = m("message_id").num.toLong.toString
+
   private def update(u: ujson.Value): Update =
     val message = u.obj.get("message").flatMap { m =>
       Try(IncomingMessage(
@@ -96,6 +100,7 @@ object TelegramApi:
         isBot       = m("from").obj.get("is_bot").exists(_.boolOpt.contains(true)),
         chatId      = m("chat")("id").num.toLong,
         privateChat = m("chat").obj.get("type").flatMap(_.strOpt).contains("private"),
-        text        = m.obj.get("text").flatMap(_.strOpt))).toOption
+        text        = m.obj.get("text").flatMap(_.strOpt),
+        replyTo     = m.obj.get("reply_to_message").flatMap(r => Try(messageId(r)).toOption))).toOption
     }
     Update(u("update_id").num.toLong, message)

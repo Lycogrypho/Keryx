@@ -20,9 +20,11 @@ final class GuardedRelay(inner: Relay, settings: LimitSettings, clock: Clock) ex
   private val perPair    = RateLimiter[(UserAlias, UserAlias)](settings.pairPerMinute, 1.minute, settings.maxKeys, clock)
   private val duplicates = DuplicateFilter(settings.duplicateWindow, clock)
 
-  def send(sender: UserAlias, origin: ChannelKind, to: String, via: Option[ChannelKind],
-           text: String): Either[String, MessageId] =
+  def send(sender: UserAlias, origin: ChannelKind, to: String, via: Option[ChannelKind], text: String,
+           inReplyTo: Option[MessageId] = None): Either[String, MessageId] =
     val addressed = UserAlias.parse(to).toOption.filter(inner.recipients(sender).contains)
+    // The same answer to two messages is two messages, so the message answered counts too.
+    val content = inReplyTo.fold(text)(id => s"${id.value}\n$text")
     val checked =
       if text.trim.isEmpty then Left("empty message")
       else if text.getBytes(UTF_8).length > settings.maxBodyBytes then
@@ -31,7 +33,7 @@ final class GuardedRelay(inner: Relay, settings: LimitSettings, clock: Clock) ex
       else
         addressed match
           case Some(r) if !perPair.tryAcquire((sender, r)) => Left(s"too many messages to ${r.value}, try again later")
-          case Some(r) if duplicates.isDuplicate(sender, r, text) =>
+          case Some(r) if duplicates.isDuplicate(sender, r, content) =>
             Left(s"duplicate of a message sent to ${r.value} in the last ${settings.duplicateWindow}")
           case _ => Right(())
     checked match
@@ -39,9 +41,12 @@ final class GuardedRelay(inner: Relay, settings: LimitSettings, clock: Clock) ex
         log.log(System.Logger.Level.INFO, s"refused a message from ${sender.value}: $reason")
         Left(reason)
       case Right(()) =>
-        val sent = inner.send(sender, origin, to, via, text)
-        for r <- addressed if sent.isRight do duplicates.record(sender, r, text)
+        val sent = inner.send(sender, origin, to, via, text, inReplyTo)
+        for r <- addressed if sent.isRight do duplicates.record(sender, r, content)
         sent
+
+  def original(reader: UserAlias, channel: ChannelKind, ref: String): Option[Original] =
+    inner.original(reader, channel, ref)
 
   def recipients(sender: UserAlias): Seq[UserAlias] = inner.recipients(sender)
 

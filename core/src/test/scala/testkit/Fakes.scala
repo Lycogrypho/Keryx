@@ -57,7 +57,7 @@ final class ScriptedAdapter(val kind: ChannelKind, outcomes: DeliveryOutcome*) e
 
   def send(to: ChannelIdentity, text: String): DeliveryOutcome = synchronized {
     sent += (to -> text)
-    if script.isEmpty then DeliveryOutcome.Sent else script.dequeue()
+    if script.isEmpty then DeliveryOutcome.Sent() else script.dequeue()
   }
 
 /** A [[MessageStore]] in memory, with the semantics of the SQLite one. */
@@ -105,8 +105,19 @@ final class MemoryStore extends MessageStore:
   def mailbox(owner: UserAlias, max: Int): Seq[MailboxItem] = synchronized {
     stored(owner).take(max).map { r =>
       val e = messages(r.messageId)
-      MailboxItem(e.id, e.sender, false, e.origin, e.received, e.kind, e.body)
+      MailboxItem(e.id, e.sender, false, e.origin, e.received, e.kind, e.body, e.inReplyTo)
     }
+  }
+
+  def deliveredAs(recipient: UserAlias, channel: ChannelKind, ref: String): Option[Original] = synchronized {
+    rows.values.toSeq.reverse.find { r =>
+      r.recipient == recipient && messages(r.messageId).kind == MessageKind.Message &&
+        r.attempts.exists(a => a.channel == channel && a.outcome == DeliveryOutcome.Sent(Some(ref)))
+    }.map(r => Original(r.messageId, messages(r.messageId).sender))
+  }
+
+  def received(recipient: UserAlias, id: MessageId): Boolean = synchronized {
+    rows.values.exists(r => r.recipient == recipient && r.messageId == id && messages(id).kind == MessageKind.Message)
   }
 
   def acknowledge(owner: UserAlias, ids: Seq[MessageId]): Int = synchronized {

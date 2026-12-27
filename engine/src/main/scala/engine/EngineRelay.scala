@@ -13,19 +13,30 @@ import core.*
 final class EngineRelay(router: Router, store: MessageStore, submit: DeliveryId => Boolean, ids: IdGenerator,
                         clock: Clock) extends Relay:
 
-  def send(sender: UserAlias, origin: ChannelKind, to: String, via: Option[ChannelKind],
-           text: String): Either[String, MessageId] =
-    router.route(sender, to, via).left.map(_.message).map { route =>
+  def send(sender: UserAlias, origin: ChannelKind, to: String, via: Option[ChannelKind], text: String,
+           inReplyTo: Option[MessageId] = None): Either[String, MessageId] =
+    for
+      route <- router.route(sender, to, via).left.map(_.message)
+      _     <- Either.cond(inReplyTo.forall(store.received(sender, _)), (), EngineRelay.UnknownOriginal)
+    yield
       val envelope = Envelope(ids.next(), sender, origin, route.recipient.alias, via, MessageKind.Message,
-                              Body.text(text), None, clock.now())
+                              Body.text(text), None, clock.now(), inReplyTo)
       val delivery = store.accept(envelope, route.recipient.alias)
       // A full queue defers the delivery: the scheduler hands it to the workers on its next tick.
       if !submit(delivery) then store.update(delivery, DeliveryState.Deferred(clock.now()))
       envelope.id
-    }
+
+  def original(reader: UserAlias, channel: ChannelKind, ref: String): Option[Original] =
+    store.deliveredAs(reader, channel, ref)
 
   def recipients(sender: UserAlias): Seq[UserAlias] = router.recipients(sender)
 
   def mailbox(owner: UserAlias, max: Int): Seq[MailboxItem] = store.mailbox(owner, max)
 
   def acknowledge(owner: UserAlias, ids: Seq[MessageId]): Int = store.acknowledge(owner, ids)
+
+/** The texts of [[EngineRelay]]. */
+object EngineRelay:
+
+  /** The answer to a reply whose sender never received the message it names. */
+  val UnknownOriginal: String = "you received no message with that ID to reply to"
