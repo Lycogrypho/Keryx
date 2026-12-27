@@ -1,0 +1,48 @@
+// Keryx: a message relay between users over chat channels, MCP and HTTP (DesignNotes.md DN1).
+//
+// Modules are split by third-party stack, so each stack and its licence stays where it is used
+// (DN15, F_0003). `core` is pure and depends on nothing, so it can later move into a
+// cross-built Scala.js module unchanged (DN11). Each adapter and `mcp` see only `core`; `app`
+// alone knows every module.
+
+ThisBuild / scalaVersion := "3.10.1"
+ThisBuild / organization := "it.grypho"
+
+// JDK 25 is the floor (DN15): `-release` makes the class files and the JDK API used say so.
+lazy val JdkFloor = 25
+
+ThisBuild / scalacOptions ++= Seq("-deprecation", "-feature", "-release", JdkFloor.toString)
+
+// idePackagePrefix is read by the IntelliJ sbt import only, not by any sbt task.
+Global / excludeLintKeys += idePackagePrefix
+
+lazy val ScalaTestVersion = "3.2.20"
+
+/** The settings every module shares: its package prefix and the test framework. */
+def module(id: String): Project =
+  Project(id, file(id)).settings(
+    name             := s"keryx-$id",
+    idePackagePrefix := Some("it.grypho.scala.keryx"),
+    publish / skip   := true,
+    libraryDependencies += "org.scalatest" %% "scalatest" % ScalaTestVersion % Test
+  )
+
+lazy val core = module("core")
+
+// Every other module sees core's test helpers (the `testkit` package) as well as core itself.
+lazy val coreWithTests = core % "compile->compile;test->test"
+
+lazy val engine   = module("engine").dependsOn(coreWithTests)
+lazy val store    = module("store").dependsOn(coreWithTests)
+lazy val http     = module("http").dependsOn(coreWithTests)
+lazy val mcp      = module("mcp").dependsOn(coreWithTests)
+lazy val telegram = module("telegram").dependsOn(coreWithTests)
+lazy val app      = module("app").dependsOn(coreWithTests, engine, store, http, mcp, telegram)
+
+// A pure aggregate: `sbt test` covers every module, and nothing is published from here.
+lazy val root = (project in file("."))
+  .aggregate(core, engine, store, http, mcp, telegram, app)
+  .settings(
+    name           := "keryx-root",
+    publish / skip := true
+  )
