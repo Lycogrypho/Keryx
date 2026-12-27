@@ -12,8 +12,9 @@ import java.nio.file.Path
 final case class HttpSettings(host: String, port: Int)
 
 /** The Telegram channel's settings (DN14).
- *  @param botTokenSecret the name of the secret holding the bot's token */
-final case class TelegramSettings(botTokenSecret: String)
+ *  @param botTokenSecret the name of the secret holding the bot's token
+ *  @param allowBots      whether a configured user that is a bot is served (DN8) */
+final case class TelegramSettings(botTokenSecret: String, allowBots: Boolean = false)
 
 /** Keryx's configuration, decoded and checked whole (DN13).
  *  @param directory   the users

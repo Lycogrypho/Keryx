@@ -12,7 +12,7 @@ object Render:
   val Ellipsis: String = "…"
 
   /** What starts a status sent over a push channel, so it is not taken for a user's message. */
-  val StatusPrefix: String = "keryx: "
+  val StatusPrefix: String = ChatCommand.ReplyPrefix
 
   /** A message as a push channel shows it: its short ID and its sender, then the text; a status
    *  with its prefix.

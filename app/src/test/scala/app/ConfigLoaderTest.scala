@@ -77,6 +77,13 @@ class ConfigLoaderTest extends AnyFlatSpec:
     assert(loaded(valid).describe == Seq("2 users", "agent -> owner", "owner -> agent, owner"))
   }
 
+  it should "ignore Telegram bots unless allowed" in {
+    assert(loaded(valid).telegram.exists(!_.allowBots))
+    val allowing = loaded(valid.replace("bot-token-secret = \"telegram-bot\"",
+                                        "bot-token-secret = \"telegram-bot\", allow-bots = true"))
+    assert(allowing.telegram.exists(_.allowBots))
+  }
+
   it should "take the engine's defaults when it has no engine section" in {
     assert(loaded(valid).engine == EngineSettings())
   }

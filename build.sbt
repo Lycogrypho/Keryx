@@ -61,7 +61,15 @@ lazy val mcp = module("mcp")
       "jakarta.servlet"             % "jakarta.servlet-api" % "6.1.0" % Provided
     )
   )
-lazy val telegram = module("telegram").dependsOn(coreWithTests)
+lazy val telegram = module("telegram")
+  .dependsOn(coreWithTests)
+  .settings(
+    // The Bot API over plain HTTP (DN14, F_0012): sttp's sync backend and ujson for the JSON.
+    libraryDependencies ++= Seq(
+      "com.softwaremill.sttp.client4" %% "core"  % "4.2.0",
+      "com.lihaoyi"                   %% "ujson" % "4.4.3"
+    )
+  )
 lazy val app = module("app")
   .dependsOn(coreWithTests, engine, store, http, mcp, telegram)
   .settings(

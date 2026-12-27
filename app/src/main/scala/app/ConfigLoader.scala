@@ -25,7 +25,7 @@ object ConfigLoader:
                                  "ip-per-minute", "auth-failures", "auth-window", "lockout-for", "max-keys",
                                  "ignored-log-per-minute")
   private val SectionKeys  = Map("store" -> Set("path"), "http" -> Set("host", "port"),
-                                 "telegram" -> Set("bot-token-secret"), "access" -> Set("default"),
+                                 "telegram" -> Set("bot-token-secret", "allow-bots"), "access" -> Set("default"),
                                  "engine" -> EngineKeys, "limits" -> LimitKeys)
   private val TokenShape   = "[0-9a-f]{64}".r
   private val TelegramChat = "-?[0-9]+".r
@@ -93,7 +93,10 @@ object ConfigLoader:
     val secretsFile = read(k, "secrets-file", "keryx")(_.getString(_)).map(p => base.resolve(p.getOrElse("secrets.conf")))
     val telegram    = read(k, "telegram.bot-token-secret", "keryx")(_.getString(_)).flatMap {
       case Some(s) if s.trim.isEmpty => Left(List("keryx.telegram.bot-token-secret is empty"))
-      case found                     => Right(found.map(TelegramSettings(_)))
+      case found                     => Right(found)
+    }.flatMap { secret =>
+      read(k, "telegram.allow-bots", "keryx")(_.getBoolean(_))
+        .map(allow => secret.map(TelegramSettings(_, allow.getOrElse(false))))
     }
     val default = read(k, "access.default", "keryx")(_.getStringList(_).asScala.toList).flatMap {
       case None          => Left(List("keryx.access.default is missing: write [\"*\"] to let everyone write to everyone, or [] for nobody"))
