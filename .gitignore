@@ -55,3 +55,10 @@ progress.md
 
 ### Scratch scripts ###
 .claudetools/
+
+### Keryx's own configuration, secrets and store (the samples are tracked) ###
+keryx.conf
+secrets.conf
+*.db
+*.db-wal
+*.db-shm

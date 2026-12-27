@@ -37,7 +37,12 @@ lazy val store    = module("store").dependsOn(coreWithTests)
 lazy val http     = module("http").dependsOn(coreWithTests)
 lazy val mcp      = module("mcp").dependsOn(coreWithTests)
 lazy val telegram = module("telegram").dependsOn(coreWithTests)
-lazy val app      = module("app").dependsOn(coreWithTests, engine, store, http, mcp, telegram)
+lazy val app = module("app")
+  .dependsOn(coreWithTests, engine, store, http, mcp, telegram)
+  .settings(
+    // The configuration file's HOCON reader (DN13, F_0005).
+    libraryDependencies += "com.typesafe" % "config" % "1.4.5"
+  )
 
 // A pure aggregate: `sbt test` covers every module, and nothing is published from here.
 lazy val root = (project in file("."))

@@ -1,0 +1,36 @@
+package it.grypho.scala.keryx
+package app
+
+import core.*
+
+import java.nio.file.Path
+
+/** Where the HTTP server listens (DN11).
+ *  @param host the interface to bind
+ *  @param port the TCP port */
+final case class HttpSettings(host: String, port: Int)
+
+/** The Telegram channel's settings (DN14).
+ *  @param botTokenSecret the name of the secret holding the bot's token */
+final case class TelegramSettings(botTokenSecret: String)
+
+/** Keryx's configuration, decoded and checked whole (DN13).
+ *  @param directory   the users
+ *  @param access      who may write to whom
+ *  @param tokens      each token's SHA-256, lower-case hex, with the user it authenticates
+ *  @param http        the HTTP server's address
+ *  @param storePath   the SQLite database file
+ *  @param secretsFile the owner-only file of secrets
+ *  @param telegram    the Telegram settings, if any user has a Telegram channel */
+final case class KeryxConfig(directory: StaticDirectory, access: AccessPolicy, tokens: Map[String, UserAlias],
+                             http: HttpSettings, storePath: Path, secretsFile: Path,
+                             telegram: Option[TelegramSettings]):
+
+  /** The names of the secrets the secrets file must hold. */
+  def requiredSecrets: Seq[String] = telegram.map(_.botTokenSecret).toSeq
+
+  /** What `--check-config` prints of a valid configuration: the number of users, then the
+   *  effective access matrix. */
+  def describe: Seq[String] =
+    val n = directory.users.size
+    s"$n ${if n == 1 then "user" else "users"}" +: access.describe

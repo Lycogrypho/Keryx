@@ -1,0 +1,177 @@
+package it.grypho.scala.keryx
+package app
+
+import com.typesafe.config.{Config, ConfigFactory, ConfigObject, ConfigParseOptions}
+import core.*
+
+import java.nio.file.Path
+import scala.jdk.CollectionConverters.*
+import scala.util.Try
+
+/** Reads and checks the configuration file (DN13). Every error is collected, so one run reports
+ *  them all, and Keryx refuses to start on any: a half-configured relay is worse than none. */
+object ConfigLoader:
+
+  private type Checked[A] = Either[List[String], A]
+
+  private val TopKeys      = Set("secrets-file", "store", "http", "telegram", "access", "users")
+  private val UserKeys     = Set("channels", "token-sha256", "may-write", "intermediate-feedback", "public-key")
+  private val SectionKeys  = Map("store" -> Set("path"), "http" -> Set("host", "port"),
+                                 "telegram" -> Set("bot-token-secret"), "access" -> Set("default"))
+  private val TokenShape   = "[0-9a-f]{64}".r
+  private val TelegramChat = "-?[0-9]+".r
+
+  /** A raw user, before the checks that span users.
+   *  @param alias        the alias
+   *  @param channels     the channels, in order of preference
+   *  @param token        the token's SHA-256, if any
+   *  @param mayWrite     the user's own access list, if any
+   *  @param intermediate the intermediate-feedback setting, if any
+   *  @param publicKey    the public key, if any */
+  private final case class RawUser(alias: UserAlias, channels: List[ChannelIdentity], token: Option[String],
+                                   mayWrite: Option[List[AccessEntry]], intermediate: Option[Boolean],
+                                   publicKey: Option[String]):
+    def toUser: User = User(alias, channels, publicKey, intermediate)
+
+  /** Reads and checks a configuration file. Relative paths in it are resolved against its directory.
+   *  @param file the file
+   *  @return the configuration, or every error found */
+  def load(file: Path): Either[List[String], KeryxConfig] =
+    val absolute = file.toAbsolutePath
+    Try(ConfigFactory.parseFile(absolute.toFile, ConfigParseOptions.defaults.setAllowMissing(false)).resolve())
+      .toEither.left.map(e => List(s"cannot read $file: ${e.getMessage}"))
+      .flatMap(decode(_, Option(absolute.getParent).getOrElse(absolute)))
+
+  /** Reads and checks a configuration given as text.
+   *  @param text the configuration
+   *  @param base the directory relative paths are resolved against
+   *  @return the configuration, or every error found */
+  def parse(text: String, base: Path): Either[List[String], KeryxConfig] =
+    Try(ConfigFactory.parseString(text).resolve())
+      .toEither.left.map(e => List(s"cannot parse the configuration: ${e.getMessage}"))
+      .flatMap(decode(_, base))
+
+  /** The required secrets the secrets file lacks, as errors.
+   *  @param config  the configuration
+   *  @param secrets the secrets
+   *  @return one error per missing secret */
+  def missingSecrets(config: KeryxConfig, secrets: SecretStore): List[String] =
+    config.requiredSecrets.filter(secrets.secret(_).isEmpty).map(n => s"the secrets file has no '$n'").toList
+
+  private def errorsOf(c: Checked[?]): List[String] = c.left.getOrElse(Nil)
+
+  private def all[A](xs: List[Checked[A]]): Checked[List[A]] =
+    val errors = xs.flatMap(errorsOf)
+    if errors.nonEmpty then Left(errors) else Right(xs.collect { case Right(a) => a })
+
+  private def read[A](c: Config, path: String, where: String)(get: (Config, String) => A): Checked[Option[A]] =
+    if !c.hasPath(path) then Right(None)
+    else Try(get(c, path)).toEither.left.map(e => List(s"$where.$path: ${e.getMessage}")).map(Some(_))
+
+  private def unknownKeys(c: Config, allowed: Set[String], where: String): List[String] =
+    c.root.keySet.asScala.toList.filterNot(allowed).sorted.map(k => s"$where: unknown key '$k'")
+
+  private def decode(root: Config, base: Path): Checked[KeryxConfig] =
+    Try(root.getConfig("keryx")).toEither.left.map(_ => List("the configuration has no 'keryx' section"))
+      .flatMap(decodeKeryx(_, base))
+
+  private def decodeKeryx(k: Config, base: Path): Checked[KeryxConfig] =
+    val unknown = unknownKeys(k, TopKeys, "keryx") ++ SectionKeys.toList.sortBy(_._1).flatMap { (section, keys) =>
+      Try(k.getConfig(section)).toOption.toList.flatMap(unknownKeys(_, keys, s"keryx.$section"))
+    }
+    val http        = httpSettings(k)
+    val storePath   = read(k, "store.path", "keryx")(_.getString(_)).map(p => base.resolve(p.getOrElse("keryx.db")))
+    val secretsFile = read(k, "secrets-file", "keryx")(_.getString(_)).map(p => base.resolve(p.getOrElse("secrets.conf")))
+    val telegram    = read(k, "telegram.bot-token-secret", "keryx")(_.getString(_)).flatMap {
+      case Some(s) if s.trim.isEmpty => Left(List("keryx.telegram.bot-token-secret is empty"))
+      case found                     => Right(found.map(TelegramSettings(_)))
+    }
+    val default = read(k, "access.default", "keryx")(_.getStringList(_).asScala.toList).flatMap {
+      case None          => Left(List("keryx.access.default is missing: write [\"*\"] to let everyone write to everyone, or [] for nobody"))
+      case Some(entries) => all(entries.map(e => AccessEntry.parse(e).left.map(m => List(s"keryx.access.default: $m"))))
+    }
+    val users = rawUsers(k)
+    val joined = for us <- users; d <- default; tg <- telegram yield crossCheck(us, d, tg)
+    val errors = unknown ++ List(http, storePath, secretsFile, telegram, default, users).flatMap(errorsOf) ++
+      joined.toOption.toList.flatMap(errorsOf)
+    if errors.nonEmpty then Left(errors)
+    else
+      for
+        (directory, access, tokens) <- joined.flatten
+        h <- http; sp <- storePath; sf <- secretsFile; tg <- telegram
+      yield KeryxConfig(directory, access, tokens, h, sp, sf, tg)
+
+  private def httpSettings(k: Config): Checked[HttpSettings] =
+    for
+      host <- read(k, "http.host", "keryx")(_.getString(_))
+      port <- read(k, "http.port", "keryx")(_.getInt(_))
+      p     = port.getOrElse(8080)
+      _    <- Either.cond(p >= 1 && p <= 65535, (), List(s"keryx.http.port must be between 1 and 65535, not $p"))
+    yield HttpSettings(host.getOrElse("127.0.0.1"), p)
+
+  private def rawUsers(k: Config): Checked[List[RawUser]] =
+    Try(k.getObject("users")).toOption match
+      case None                      => Left(List("keryx.users lists no user"))
+      case Some(users) if users.isEmpty => Left(List("keryx.users lists no user"))
+      case Some(users) =>
+        all(users.keySet.asScala.toList.sorted.map { name =>
+          users.get(name) match
+            case o: ConfigObject => rawUser(name, o.toConfig)
+            case _               => Left(List(s"user '$name' is not an object"))
+        })
+
+  private def rawUser(name: String, c: Config): Checked[RawUser] =
+    val where   = s"user '$name'"
+    val alias   = UserAlias.parse(name).left.map(m => List(s"$where: $m"))
+    val address = alias.fold(_ => name, _.value)
+    val channels = read(c, "channels", where)(_.getStringList(_).asScala.toList).flatMap {
+      case None | Some(Nil) => Left(List(s"$where has no channel"))
+      case Some(specs)      => all(specs.map(channel(_, address, where)))
+    }
+    val token = read(c, "token-sha256", where)(_.getString(_)).flatMap {
+      case Some(t) if !TokenShape.matches(t) => Left(List(s"$where: token-sha256 must be 64 lower-case hex characters"))
+      case found                             => Right(found)
+    }
+    val mayWrite = read(c, "may-write", where)(_.getStringList(_).asScala.toList).flatMap {
+      case None          => Right(None)
+      case Some(entries) => all(entries.map(e => AccessEntry.parse(e).left.map(m => List(s"$where: may-write: $m")))).map(Some(_))
+    }
+    val intermediate = read(c, "intermediate-feedback", where)(_.getBoolean(_))
+    val publicKey    = read(c, "public-key", where)(_.getString(_))
+    val missingToken = channels.toOption.filter(_.exists(_.kind == ChannelKind.Mcp))
+      .filter(_ => token.toOption.flatten.isEmpty && token.isRight)
+      .map(_ => s"$where: an mcp channel needs token-sha256").toList
+    val errors = unknownKeys(c, UserKeys, where) ++ missingToken ++
+      List(alias, channels, token, mayWrite, intermediate, publicKey).flatMap(errorsOf)
+    if errors.nonEmpty then Left(errors)
+    else
+      for a <- alias; cs <- channels; t <- token; mw <- mayWrite; i <- intermediate; pk <- publicKey
+      yield RawUser(a, cs, t, mw, i, pk)
+
+  private def channel(spec: String, alias: String, where: String): Checked[ChannelIdentity] =
+    val (kindText, address) = spec.split(":", 2) match
+      case Array(k, a) => (k, Some(a))
+      case parts       => (parts.headOption.getOrElse(""), None)
+    (ChannelKind.parse(kindText), address) match
+      case (None, _) =>
+        Left(List(s"$where: unknown channel '$kindText' in '$spec'; known: ${ChannelKind.values.map(_.name).mkString(", ")}"))
+      case (Some(ChannelKind.Mcp), None) => Right(ChannelIdentity(ChannelKind.Mcp, alias))
+      case (Some(ChannelKind.Mcp), Some(_)) => Left(List(s"$where: an mcp channel takes no address, write 'mcp'"))
+      case (Some(ChannelKind.Telegram), Some(a)) if TelegramChat.matches(a) => Right(ChannelIdentity(ChannelKind.Telegram, a))
+      case (Some(ChannelKind.Telegram), _) =>
+        Left(List(s"$where: a telegram channel needs the numeric chat ID, as 'telegram:123456789'"))
+
+  private def crossCheck(users: List[RawUser], default: List[AccessEntry], telegram: Option[TelegramSettings])
+      : Checked[(StaticDirectory, AccessPolicy, Map[String, UserAlias])] =
+    def owners(as: List[UserAlias]): String = as.map(_.value).sorted.mkString(", ")
+    val sharedIdentities = users.flatMap(u => u.channels.map(_ -> u.alias)).groupMap(_._1)(_._2).toList
+      .collect { case (id, as) if as.size > 1 =>
+        s"the identity '${id.kind.name}:${id.address}' belongs to several users: ${owners(as)}" }.sorted
+    val sharedTokens = users.flatMap(u => u.token.map(_ -> u.alias)).groupMap(_._1)(_._2).toList
+      .collect { case (_, as) if as.size > 1 => s"the same token-sha256 is given to several users: ${owners(as)}" }.sorted
+    val noTelegram = Option.when(telegram.isEmpty && users.exists(_.channels.exists(_.kind == ChannelKind.Telegram)))(
+      "users have telegram channels but there is no keryx.telegram section with bot-token-secret").toList
+    val access = AccessPolicy.build(users.map(_.alias), users.flatMap(u => u.mayWrite.map(u.alias -> _)).toMap, default)
+    val errors = sharedIdentities ++ sharedTokens ++ noTelegram ++ errorsOf(access)
+    if errors.nonEmpty then Left(errors)
+    else access.map(a => (StaticDirectory(users.map(_.toUser)), a, users.flatMap(u => u.token.map(_ -> u.alias)).toMap))

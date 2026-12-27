@@ -1,0 +1,186 @@
+package it.grypho.scala.keryx
+package app
+
+import core.*
+import org.scalatest.flatspec.AnyFlatSpec
+
+import java.nio.file.attribute.PosixFilePermissions
+import java.nio.file.{Files, Path}
+
+/** F_0005: the configuration file, its checks, and the secrets file (DN13). */
+class ConfigLoaderTest extends AnyFlatSpec:
+
+  private val base = Path.of("conf-dir").toAbsolutePath
+
+  private val ownerToken = "a" * 64
+  private val agentToken = "b" * 64
+
+  private val valid =
+    s"""keryx {
+       |  telegram { bot-token-secret = "telegram-bot" }
+       |  access.default = ["*"]
+       |  users {
+       |    owner { channels = ["telegram:1001", "mcp"], token-sha256 = "$ownerToken" }
+       |    agent {
+       |      channels = ["mcp"]
+       |      token-sha256 = "$agentToken"
+       |      may-write = ["owner"]
+       |      intermediate-feedback = false
+       |    }
+       |  }
+       |}""".stripMargin
+
+  private def loaded(text: String): KeryxConfig =
+    ConfigLoader.parse(text, base).fold(es => fail(es.mkString("\n")), identity)
+
+  private def errors(text: String): List[String] =
+    ConfigLoader.parse(text, base).left.getOrElse(fail("the configuration was accepted"))
+
+  private def alias(s: String): UserAlias = UserAlias.parse(s).fold(e => fail(e), identity)
+
+  private def withUser(user: String): String =
+    s"""keryx { access.default = ["*"], users { $user } }"""
+
+  "a valid configuration" should "decode users with their channels in order" in {
+    val c = loaded(valid)
+    assert(c.directory.user(alias("owner")).map(_.channels) == Some(List(
+      ChannelIdentity(ChannelKind.Telegram, "1001"), ChannelIdentity(ChannelKind.Mcp, "owner"))))
+    assert(c.directory.user(alias("agent")).flatMap(_.intermediateFeedback).contains(false))
+  }
+
+  it should "decode the access lists" in {
+    val c = loaded(valid)
+    assert(c.access.describe == Seq("agent -> owner", "owner -> agent, owner"))
+  }
+
+  it should "map token hashes to users" in {
+    val c = loaded(valid)
+    assert(c.tokens == Map(ownerToken -> alias("owner"), agentToken -> alias("agent")))
+  }
+
+  it should "take defaults for HTTP, the store and the secrets file, relative to the file's directory" in {
+    val c = loaded(valid)
+    assert(c.http == HttpSettings("127.0.0.1", 8080))
+    assert(c.storePath == base.resolve("keryx.db"))
+    assert(c.secretsFile == base.resolve("secrets.conf"))
+  }
+
+  it should "require the Telegram bot token as a secret" in {
+    val c = loaded(valid)
+    assert(c.telegram.map(_.botTokenSecret).contains("telegram-bot"))
+    assert(c.requiredSecrets == Seq("telegram-bot"))
+  }
+
+  it should "describe itself with its users and the access matrix" in {
+    assert(loaded(valid).describe == Seq("2 users", "agent -> owner", "owner -> agent, owner"))
+  }
+
+  "loading" should "report every error at once" in {
+    val es = errors("""keryx { colour = red, users { "Bad Alias" { channels = ["fax:1"] } } }""")
+    assert(es.exists(_.contains("colour")), es)
+    assert(es.exists(_.contains("Bad Alias")), es)
+    assert(es.exists(_.contains("access.default")), es)
+  }
+
+  it should "refuse an unknown key in a user, such as a typo of may-write" in {
+    assert(errors(withUser("""agent { channels = ["mcp"], token-sha256 = """" + agentToken + """", may_write = ["*"] }"""))
+      .exists(_.contains("may_write")))
+  }
+
+  it should "refuse an unknown channel kind" in {
+    assert(errors(withUser("""owner { channels = ["fax:1"] }""")).exists(_.contains("fax")))
+  }
+
+  it should "refuse a Telegram channel without a numeric address" in {
+    assert(errors(withUser("""owner { channels = ["telegram"] }""")).nonEmpty)
+    assert(errors(withUser("""owner { channels = ["telegram:@owner"] }""")).exists(_.contains("numeric")))
+  }
+
+  it should "refuse an MCP channel with an address" in {
+    assert(errors(withUser("""agent { channels = ["mcp:other"], token-sha256 = """" + agentToken + """" }""")).nonEmpty)
+  }
+
+  it should "refuse a user without channels" in {
+    assert(errors(withUser("""agent { channels = [] }""")).exists(_.contains("channel")))
+  }
+
+  it should "refuse an MCP user without a token, and a malformed token" in {
+    assert(errors(withUser("""agent { channels = ["mcp"] }""")).exists(_.contains("token-sha256")))
+    assert(errors(withUser("""agent { channels = ["mcp"], token-sha256 = "ABC" }""")).exists(_.contains("token-sha256")))
+  }
+
+  it should "refuse a token or an identity used by two users" in {
+    val twice = errors(withUser(
+      s"""a { channels = ["mcp", "telegram:7"], token-sha256 = "$agentToken" }
+         |b { channels = ["mcp", "telegram:7"], token-sha256 = "$agentToken" }""".stripMargin))
+    assert(twice.exists(_.contains("token")), twice)
+    assert(twice.exists(_.contains("telegram:7")), twice)
+  }
+
+  it should "refuse Telegram channels without a telegram section" in {
+    assert(errors(withUser("""owner { channels = ["telegram:1"] }""")).exists(_.contains("telegram")))
+  }
+
+  it should "refuse a configuration without access.default" in {
+    assert(errors("""keryx { users { agent { channels = ["mcp"], token-sha256 = """" + agentToken + """" } } }""")
+      .exists(_.contains("access.default")))
+  }
+
+  it should "refuse an access list naming an unknown user" in {
+    assert(errors(withUser("""agent { channels = ["mcp"], token-sha256 = """" + agentToken + """", may-write = ["ghost"] }"""))
+      .exists(_.contains("ghost")))
+  }
+
+  it should "refuse a port outside 1 to 65535" in {
+    assert(errors("keryx { http.port = 70000 }").exists(_.contains("port")))
+  }
+
+  it should "refuse a configuration without users" in {
+    assert(errors("""keryx { access.default = ["*"], users {} }""").exists(_.contains("user")))
+  }
+
+  "the sample configuration" should "decode, with its sample secrets" in {
+    val root    = Path.of(sys.props.getOrElse("user.dir", "."))
+    val sample  = Iterator.iterate(root)(_.getParent).takeWhile(_ != null).map(_.resolve("keryx.sample.conf"))
+      .find(Files.isRegularFile(_)).getOrElse(fail("keryx.sample.conf not found"))
+    val config  = ConfigLoader.load(sample).fold(es => fail(es.mkString("\n")), identity)
+    // A private copy: the repository's file is readable by all, which the POSIX check refuses.
+    val copy = Files.createTempFile("keryx-secrets", ".conf")
+    try
+      Files.copy(sample.resolveSibling("secrets.sample.conf"), copy, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+      if Files.getFileStore(copy).supportsFileAttributeView("posix") then
+        Files.setPosixFilePermissions(copy, PosixFilePermissions.fromString("rw-------"))
+      val secrets = FileSecretStore.load(copy).fold(es => fail(es.mkString), identity)
+      assert(ConfigLoader.missingSecrets(config, secrets).isEmpty)
+    finally Files.deleteIfExists(copy)
+  }
+
+  "the secrets file" should "provide its values by name and report a missing required secret" in {
+    val file = Files.createTempFile("keryx-secrets", ".conf")
+    try
+      Files.writeString(file, """telegram-bot = "123:abc"""")
+      val store = FileSecretStore.load(file).fold(es => fail(es.mkString), identity)
+      assert(store.secret("telegram-bot").contains("123:abc"))
+      assert(store.secret("other").isEmpty)
+      val config = loaded(valid.replace("telegram-bot", "missing-one"))
+      assert(ConfigLoader.missingSecrets(config, store).exists(_.contains("missing-one")))
+    finally Files.deleteIfExists(file)
+  }
+
+  it should "be refused when group or others may read it, where permissions are POSIX" in {
+    val file = Files.createTempFile("keryx-secrets", ".conf")
+    try
+      assume(Files.getFileStore(file).supportsFileAttributeView("posix"), "no POSIX permissions here")
+      Files.writeString(file, """a = "b"""")
+      Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-r--r--"))
+      assert(FileSecretStore.load(file).isLeft)
+    finally Files.deleteIfExists(file)
+  }
+
+  it should "refuse a value that is not text" in {
+    val file = Files.createTempFile("keryx-secrets", ".conf")
+    try
+      Files.writeString(file, "a { b = 1 }, c = [1]")
+      assert(FileSecretStore.load(file).isLeft)
+    finally Files.deleteIfExists(file)
+  }
