@@ -1,0 +1,116 @@
+@startuml
+' Keryx: modules and their main types. A module sees only the modules its arrows reach;
+' channel modules (http, mcp, telegram) see only core, and app wires everything.
+
+skinparam packageStyle rectangle
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+hide empty members
+
+package "core (no dependency)" as core {
+    interface Directory
+    interface MessageStore
+    interface Relay
+    interface ChannelAdapter
+    interface SecretStore
+    interface Clock
+    interface IdGenerator
+    class Router
+    class StaticDirectory
+    class AccessPolicy
+    enum ChatCommand
+    class "User / ChannelIdentity / Envelope" as Model
+}
+
+package "engine (Ox)" as engine {
+    class Engine
+    class Deliverer
+    class Breakers
+    class EngineRelay
+    class GuardedRelay
+    class "RateLimiter / Lockout / DuplicateFilter" as Limits
+    object Render
+}
+
+package "store (sqlite-jdbc)" as store {
+    class SqliteMessageStore
+    object Migrations
+}
+
+package "http (Jetty 12 ee11)" as http {
+    class HttpServer
+    class AuthFilter
+    object TokenAuth
+    interface ClientLimits
+}
+
+package "mcp (MCP Java SDK)" as mcp {
+    class McpEndpoint
+    object McpTools
+}
+
+package "telegram (sttp client)" as telegram {
+    class TelegramApi
+    class TelegramAdapter
+    class TelegramInbound
+    class TelegramPoller
+}
+
+package "app (Typesafe Config, SLF4J to JUL)" as app {
+    object Main
+    object Keryx
+    object ConfigLoader
+    class KeryxConfig
+    class FileSecretStore
+    class HttpLimits
+    object SystemClock
+    class RandomIds
+}
+
+' Implementations of core's ports
+StaticDirectory ..|> Directory
+SqliteMessageStore ..|> MessageStore
+EngineRelay ..|> Relay
+GuardedRelay ..|> Relay
+TelegramAdapter ..|> ChannelAdapter
+FileSecretStore ..|> SecretStore
+SystemClock ..|> Clock
+RandomIds ..|> IdGenerator
+HttpLimits ..|> ClientLimits
+
+' Uses
+Router --> Directory
+Router --> AccessPolicy
+GuardedRelay --> Limits
+GuardedRelay --> EngineRelay : wraps
+EngineRelay --> Engine : submit
+EngineRelay --> Router
+EngineRelay --> MessageStore : accept, mailbox
+Engine --> Deliverer : workers
+Deliverer --> Breakers
+Deliverer --> ChannelAdapter
+Deliverer --> MessageStore
+Deliverer --> Render
+SqliteMessageStore --> Migrations
+HttpServer --> AuthFilter
+AuthFilter --> TokenAuth
+AuthFilter --> ClientLimits
+McpEndpoint --> McpTools
+McpTools --> Relay
+TelegramAdapter --> TelegramApi
+' The poller takes functions; app passes these two.
+TelegramPoller ..> TelegramApi : fetch = getUpdates
+TelegramPoller ..> TelegramInbound : handle
+TelegramInbound --> ChatCommand
+TelegramInbound --> Relay
+Main --> ConfigLoader
+Main --> Keryx : start / stop
+ConfigLoader --> KeryxConfig
+Keryx --> SqliteMessageStore
+Keryx --> Engine
+Keryx --> GuardedRelay
+Keryx --> HttpServer
+Keryx --> McpEndpoint
+Keryx --> TelegramPoller
+
+@enduml
