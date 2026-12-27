@@ -44,7 +44,12 @@ lazy val store = module("store")
     // SQLite through JDBC (DN12, F_0007).
     libraryDependencies += "org.xerial" % "sqlite-jdbc" % "3.50.3.0"
   )
-lazy val http     = module("http").dependsOn(coreWithTests)
+lazy val http = module("http")
+  .dependsOn(coreWithTests)
+  .settings(
+    // Embedded Jetty 12.1, ee11: Jakarta Servlet 6.1, which the MCP SDK's servlet needs (DN11, F_0010).
+    libraryDependencies += "org.eclipse.jetty.ee11" % "jetty-ee11-servlet" % "12.1.16"
+  )
 lazy val mcp      = module("mcp").dependsOn(coreWithTests)
 lazy val telegram = module("telegram").dependsOn(coreWithTests)
 lazy val app = module("app")
