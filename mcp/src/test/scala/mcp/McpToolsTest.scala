@@ -1,0 +1,122 @@
+package it.grypho.scala.keryx
+package mcp
+
+import core.*
+import io.modelcontextprotocol.json.McpJsonDefaults
+import org.scalatest.flatspec.AnyFlatSpec
+import testkit.*
+
+import scala.collection.mutable
+import scala.jdk.CollectionConverters.*
+
+/** F_0011: the four MCP tools over the relay (DN10), without the SDK's transport. */
+class McpToolsTest extends AnyFlatSpec:
+
+  private def alias(s: String): UserAlias = UserAlias.parse(s).fold(e => fail(e), identity)
+
+  private val agent = alias("agent")
+  private val owner = alias("owner")
+
+  /** A relay that records the calls and answers from fixed data. */
+  private final class FakeRelay(answer: Either[String, MessageId] = Right(CountingIds.id(1)),
+                                items: Seq[MailboxItem] = Nil) extends Relay:
+    val sent  = mutable.Buffer.empty[(UserAlias, ChannelKind, String, Option[ChannelKind], String)]
+    val asked = mutable.Buffer.empty[Int]
+    val acked = mutable.Buffer.empty[Seq[MessageId]]
+    def send(sender: UserAlias, origin: ChannelKind, to: String, via: Option[ChannelKind],
+             text: String): Either[String, MessageId] =
+      sent += ((sender, origin, to, via, text))
+      answer
+    def recipients(sender: UserAlias): Seq[UserAlias] = Seq(agent, owner)
+    def mailbox(who: UserAlias, max: Int): Seq[MailboxItem] =
+      asked += max
+      items.take(max)
+    def acknowledge(who: UserAlias, ids: Seq[MessageId]): Int =
+      acked += ids
+      ids.size
+
+  private def item(n: Int, text: String): MailboxItem =
+    MailboxItem(CountingIds.id(n), owner, false, ChannelKind.Telegram, Timestamp.ofEpochMilli(0), MessageKind.Message,
+                Body.text(text))
+
+  private def json(text: String): Map[String, Any] =
+    McpJsonDefaults.getMapper.readValue(text, classOf[java.util.Map[String, Any]]).asScala.toMap
+
+  private def error(a: ToolAnswer): String =
+    assert(a.isError, a)
+    a.text
+
+  "send" should "relay a message and answer with its short ID" in {
+    val relay = FakeRelay()
+    val a     = McpTools(relay).call("send", agent, Map("to" -> "owner", "text" -> "hi"))
+    assert(a == ToolAnswer("accepted #0001", isError = false))
+    assert(relay.sent.toSeq == Seq((agent, ChannelKind.Mcp, "owner", None, "hi")))
+  }
+
+  it should "take the channel to use" in {
+    val relay = FakeRelay()
+    McpTools(relay).call("send", agent, Map("to" -> "owner", "text" -> "hi", "via" -> "Telegram"))
+    assert(relay.sent.head._4.contains(ChannelKind.Telegram))
+  }
+
+  it should "refuse an unknown channel, a missing or non-text argument and an unknown argument" in {
+    val tools = McpTools(FakeRelay())
+    assert(error(tools.call("send", agent, Map("to" -> "owner", "text" -> "hi", "via" -> "fax"))).contains("fax"))
+    assert(error(tools.call("send", agent, Map("to" -> "owner"))).contains("text"))
+    assert(error(tools.call("send", agent, Map("to" -> Integer.valueOf(3), "text" -> "hi"))).contains("to"))
+    assert(error(tools.call("send", agent, Map("to" -> "owner", "text" -> "hi", "cc" -> "x"))).contains("cc"))
+  }
+
+  it should "pass on the relay's refusal as an error" in {
+    val a = McpTools(FakeRelay(answer = Left(RouteError.UnknownRecipientText))).call("send", agent,
+      Map("to" -> "ghost", "text" -> "hi"))
+    assert(error(a) == RouteError.UnknownRecipientText)
+  }
+
+  "recipients" should "list whom the caller may address" in {
+    val a = McpTools(FakeRelay()).call("recipients", agent, Map.empty)
+    assert(!a.isError)
+    assert(json(a.text)("recipients") == java.util.List.of("agent", "owner"))
+  }
+
+  "mailbox" should "return the items as structured records, oldest first, saying whether more wait" in {
+    val relay = FakeRelay(items = (1 to 3).map(n => item(n, s"m$n")))
+    val a     = McpTools(relay).call("mailbox", owner, Map("max" -> Integer.valueOf(2)))
+    assert(relay.asked.toSeq == Seq(3))
+    val body  = json(a.text)
+    assert(body("more") == true)
+    val items = body("items").asInstanceOf[java.util.List[java.util.Map[String, Any]]].asScala.map(_.asScala.toMap)
+    assert(items.map(_("text")) == Seq("m1", "m2"))
+    assert(items.head == Map("id" -> CountingIds.id(1).value, "short" -> "#0001", "from" -> "owner",
+                             "verified" -> false, "channel" -> "telegram", "received" -> "1970-01-01T00:00:00Z",
+                             "kind" -> "message", "text" -> "m1"))
+  }
+
+  it should "take 20 items by default and refuse a maximum outside 1 to 100" in {
+    val relay = FakeRelay()
+    val tools = McpTools(relay)
+    assert(json(tools.call("mailbox", owner, Map.empty).text)("more") == false)
+    assert(relay.asked.toSeq == Seq(21))
+    for bad <- Seq(Integer.valueOf(0), Integer.valueOf(101), "5", java.lang.Double.valueOf(2.5)) do
+      assert(error(tools.call("mailbox", owner, Map("max" -> bad))).contains("max"))
+  }
+
+  "ack" should "remove the given items, ignoring malformed IDs" in {
+    val relay = FakeRelay()
+    val a     = McpTools(relay).call("ack", owner, Map("ids" -> java.util.List.of(CountingIds.id(1).value, "nope")))
+    assert(a == ToolAnswer("acknowledged 1", isError = false))
+    assert(relay.acked.toSeq == Seq(Seq(CountingIds.id(1))))
+  }
+
+  it should "refuse IDs that are not a list of texts" in {
+    assert(error(McpTools(FakeRelay()).call("ack", owner, Map("ids" -> "abc"))).contains("ids"))
+  }
+
+  "an unknown tool" should "be refused" in {
+    assert(error(McpTools(FakeRelay()).call("delete", owner, Map.empty)).contains("delete"))
+  }
+
+  "the catalogue" should "have the four tools, and warn that mailbox texts are untrusted" in {
+    assert(McpTools.specs.map(_.name) == Seq("send", "recipients", "mailbox", "ack"))
+    assert(McpTools.specs.find(_.name == "mailbox").exists(_.description.contains("untrusted")))
+  }

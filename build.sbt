@@ -50,7 +50,17 @@ lazy val http = module("http")
     // Embedded Jetty 12.1, ee11: Jakarta Servlet 6.1, which the MCP SDK's servlet needs (DN11, F_0010).
     libraryDependencies += "org.eclipse.jetty.ee11" % "jetty-ee11-servlet" % "12.1.16"
   )
-lazy val mcp      = module("mcp").dependsOn(coreWithTests)
+lazy val mcp = module("mcp")
+  .dependsOn(coreWithTests)
+  .settings(
+    // The official MCP Java SDK (DN10, F_0011). 2.2.1's own Jackson (3.1.9) and Reactor (3.9.0) had no
+    // advisory on osv.dev on 2026-12-27, so Leonardo's overrides are not needed; McpRuntimeTest checks
+    // what the classpath carries. The servlet API is provided by Jetty, through `http` in `app`.
+    libraryDependencies ++= Seq(
+      "io.modelcontextprotocol.sdk" % "mcp"                 % "2.2.1",
+      "jakarta.servlet"             % "jakarta.servlet-api" % "6.1.0" % Provided
+    )
+  )
 lazy val telegram = module("telegram").dependsOn(coreWithTests)
 lazy val app = module("app")
   .dependsOn(coreWithTests, engine, store, http, mcp, telegram)
