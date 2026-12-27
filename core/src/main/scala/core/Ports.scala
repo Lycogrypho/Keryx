@@ -68,6 +68,36 @@ trait MessageStore:
    *  @return its unacknowledged items and their bytes */
   def mailboxUsage(owner: UserAlias): MailboxUsage
 
+/** What the channels' inbound sides call: relaying a message, and a pull user's mailbox (DN3). The
+ *  MCP and Telegram modules see only `core`, so this port is their way into the engine. */
+trait Relay:
+
+  /** Accepts a message for relaying.
+   *  @param sender the sender, already identified
+   *  @param origin the channel the request came in on
+   *  @param to     the recipient as the sender wrote it
+   *  @param via    the channel the sender asked for, if any
+   *  @param text   the message
+   *  @return the message's ID, or the error text for the sender */
+  def send(sender: UserAlias, origin: ChannelKind, to: String, via: Option[ChannelKind], text: String): Either[String, MessageId]
+
+  /** The recipients a sender may address, in alias order.
+   *  @param sender the sender
+   *  @return the recipients */
+  def recipients(sender: UserAlias): Seq[UserAlias]
+
+  /** The unacknowledged items of a mailbox, oldest first.
+   *  @param owner the mailbox's user
+   *  @param max   the most items to return
+   *  @return the items */
+  def mailbox(owner: UserAlias, max: Int): Seq[MailboxItem]
+
+  /** Removes items from a mailbox.
+   *  @param owner the mailbox's user
+   *  @param ids   the items' IDs; another owner's and unknown ones are ignored
+   *  @return how many items were removed */
+  def acknowledge(owner: UserAlias, ids: Seq[MessageId]): Int
+
 /** A push channel's outbound side: one call per attempt, blocking, in direct style (DN15). */
 trait ChannelAdapter:
 

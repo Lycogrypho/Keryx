@@ -1,0 +1,136 @@
+package it.grypho.scala.keryx
+package engine
+
+import core.*
+import org.scalatest.flatspec.AnyFlatSpec
+import testkit.*
+
+import scala.concurrent.duration.*
+
+/** F_0008: the relay service and the engine's workers and scheduler (DN7). */
+class EngineTest extends AnyFlatSpec:
+
+  private def alias(s: String): UserAlias = UserAlias.parse(s).fold(e => fail(e), identity)
+
+  private val owner = User(alias("owner"), List(ChannelIdentity(ChannelKind.Telegram, "1001")))
+  private val agent = User(alias("agent"), List(ChannelIdentity(ChannelKind.Mcp, "agent")))
+  private val directory = StaticDirectory(Seq(owner, agent))
+  private val access = AccessPolicy.build(directory.users.map(_.alias), Map.empty, List(AccessEntry.Everyone))
+    .fold(es => fail(es.mkString), identity)
+  private val router = Router(directory, access)
+
+  "the relay" should "store an accepted message for its recipient and submit it" in {
+    val store = MemoryStore()
+    var submitted = List.empty[DeliveryId]
+    val relay = EngineRelay(router, store, d => { submitted ::= d; true }, CountingIds(), ManualClock())
+    val sent = relay.send(agent.alias, ChannelKind.Mcp, "owner", None, "hi")
+    assert(sent == Right(CountingIds.id(1)))
+    assert(store.all.map(r => (r.recipient, r.state, r.envelope.body.asText)) == Seq((owner.alias, DeliveryState.Accepted, "hi")))
+    assert(submitted == store.all.map(_.id).toList)
+  }
+
+  it should "refuse an unknown recipient with the uniform error, storing nothing" in {
+    val store = MemoryStore()
+    val relay = EngineRelay(router, store, _ => true, CountingIds(), ManualClock())
+    assert(relay.send(agent.alias, ChannelKind.Mcp, "ghost", None, "hi") == Left(RouteError.UnknownRecipientText))
+    assert(store.all.isEmpty)
+  }
+
+  it should "defer a message the queue cannot take, so the scheduler picks it up" in {
+    val store = MemoryStore()
+    val clock = ManualClock()
+    val relay = EngineRelay(router, store, _ => false, CountingIds(), clock)
+    relay.send(agent.alias, ChannelKind.Mcp, "owner", None, "hi")
+    assert(store.all.map(_.state) == Seq(DeliveryState.Deferred(clock.now())))
+  }
+
+  it should "give a sender its recipients, and a pull user its mailbox" in {
+    val store = MemoryStore()
+    val relay = EngineRelay(router, store, _ => true, CountingIds(), ManualClock())
+    assert(relay.recipients(agent.alias) == Seq(agent.alias, owner.alias))
+    relay.send(owner.alias, ChannelKind.Telegram, "agent", None, "hi")
+    store.all.foreach(r => store.update(r.id, DeliveryState.Stored))
+    assert(relay.mailbox(agent.alias, 10).map(_.body.asText) == Seq("hi"))
+    assert(relay.acknowledge(agent.alias, Seq(CountingIds.id(1))) == 1)
+  }
+
+  /** Waits up to five seconds for a condition the engine's threads make true. */
+  private def eventually(condition: => Boolean): Unit =
+    val deadline = System.nanoTime() + 5.seconds.toNanos
+    while !condition && System.nanoTime() < deadline do Thread.sleep(10)
+    assert(condition)
+
+  private final class Running(store: MemoryStore):
+    val clock     = ManualClock()
+    val telegram  = ScriptedAdapter(ChannelKind.Telegram)
+    val settings  = EngineSettings(workers = 2, tick = 20.millis)
+    val deliverer = Deliverer(store, directory, Map(ChannelKind.Telegram -> telegram), clock, CountingIds(), settings,
+                              Breakers(5, 1.minute), clock.sleep)
+    val engine    = Engine(deliverer, store, clock, settings)
+    private var thread = Option.empty[Thread]
+
+    def start(): this.type =
+      thread = Some(Thread.ofVirtual().start(() => engine.run()))
+      this
+
+    def stop(): Unit =
+      engine.stop()
+      thread.foreach { t =>
+        t.join(5000)
+        assert(!t.isAlive, "run() did not return after stop()")
+      }
+
+  private def accepted(store: MemoryStore, n: Int): DeliveryId =
+    store.accept(Envelope(CountingIds.id(n), agent.alias, ChannelKind.Mcp, owner.alias, None, MessageKind.Message,
+                          Body.text("hi"), None, Timestamp.ofEpochMilli(0)), owner.alias)
+
+  "the engine" should "deliver a submitted delivery" in {
+    val store = MemoryStore()
+    val r = Running(store).start()
+    try
+      val d = accepted(store, 1)
+      assert(r.engine.submit(d))
+      eventually(store.delivery(d).exists(_.state == DeliveryState.Delivered(ChannelKind.Telegram)))
+    finally r.stop()
+  }
+
+  it should "resume pending deliveries at start" in {
+    val store = MemoryStore()
+    val d = accepted(store, 1)
+    store.update(d, DeliveryState.Attempting(ChannelKind.Telegram, 1))
+    val r = Running(store).start()
+    try eventually(store.delivery(d).exists(_.state == DeliveryState.Delivered(ChannelKind.Telegram)))
+    finally r.stop()
+  }
+
+  it should "pick up a deferred delivery when it is due" in {
+    val store = MemoryStore()
+    val r = Running(store).start()
+    try
+      val d = accepted(store, 1)
+      store.update(d, DeliveryState.Deferred(r.clock.now()))
+      eventually(store.delivery(d).exists(_.state == DeliveryState.Delivered(ChannelKind.Telegram)))
+    finally r.stop()
+  }
+
+  it should "queue a delivery once, however often it is submitted" in {
+    val store = MemoryStore()
+    val r = Running(store)
+    val d = accepted(store, 1)
+    assert(r.engine.submit(d))
+    assert(r.engine.submit(d))
+    r.start()
+    try
+      eventually(store.delivery(d).exists(_.state.isFinal))
+      Thread.sleep(100)
+      assert(r.telegram.sent.size == 1)
+    finally r.stop()
+  }
+
+  it should "refuse a delivery when its queue is full" in {
+    val store = MemoryStore()
+    val r = Running(store)
+    val full = Engine(r.deliverer, store, r.clock, r.settings.copy(queueCapacity = 1))
+    assert(full.submit(accepted(store, 1)))
+    assert(!full.submit(accepted(store, 2)))
+  }

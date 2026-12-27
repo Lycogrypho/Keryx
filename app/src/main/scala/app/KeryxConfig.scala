@@ -2,6 +2,7 @@ package it.grypho.scala.keryx
 package app
 
 import core.*
+import engine.EngineSettings
 
 import java.nio.file.Path
 
@@ -21,10 +22,11 @@ final case class TelegramSettings(botTokenSecret: String)
  *  @param http        the HTTP server's address
  *  @param storePath   the SQLite database file
  *  @param secretsFile the owner-only file of secrets
- *  @param telegram    the Telegram settings, if any user has a Telegram channel */
+ *  @param telegram    the Telegram settings, if any user has a Telegram channel
+ *  @param engine      the delivery engine's figures (DN7) */
 final case class KeryxConfig(directory: StaticDirectory, access: AccessPolicy, tokens: Map[String, UserAlias],
                              http: HttpSettings, storePath: Path, secretsFile: Path,
-                             telegram: Option[TelegramSettings]):
+                             telegram: Option[TelegramSettings], engine: EngineSettings):
 
   /** The names of the secrets the secrets file must hold. */
   def requiredSecrets: Seq[String] = telegram.map(_.botTokenSecret).toSeq

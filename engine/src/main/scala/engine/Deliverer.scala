@@ -1,0 +1,166 @@
+package it.grypho.scala.keryx
+package engine
+
+import core.*
+import core.DeliveryOutcome.*
+
+import scala.annotation.tailrec
+import scala.concurrent.duration.FiniteDuration
+import scala.util.control.NonFatal
+
+/** Delivers one delivery: walks the recipient's channels in order, retries and fails over, defers
+ *  when every channel failed, and tells the sender what happened (DN7). It blocks while it waits;
+ *  the [[Engine]] runs it on virtual threads.
+ *  @param store     the store
+ *  @param directory the configured users
+ *  @param adapters  the push channels' adapters
+ *  @param clock     the clock
+ *  @param ids       the source of status messages' IDs
+ *  @param settings  the engine's figures
+ *  @param breakers  the channels' circuit breakers
+ *  @param sleep     how to wait between attempts */
+final class Deliverer(store: MessageStore, directory: Directory, adapters: Map[ChannelKind, ChannelAdapter],
+                      clock: Clock, ids: IdGenerator, settings: EngineSettings, breakers: Breakers,
+                      sleep: FiniteDuration => Unit):
+
+  private val log = System.getLogger("keryx.engine")
+
+  /** Takes a delivery as far as it goes now. A final delivery, or an unknown one, is left alone.
+   *  @param id the delivery */
+  def process(id: DeliveryId): Unit =
+    store.delivery(id).filterNot(_.state.isFinal).foreach(deliver)
+
+  private def deliver(record: DeliveryRecord): Unit =
+    val now = clock.now()
+    val to  = record.recipient.value
+    record.deadline.filterNot(d => now.isBefore(d)) match
+      case Some(deadline) =>
+        val when = Render.time(deadline)
+        finish(record, DeliveryState.Failed(s"not delivered before $when"),
+               s"could not be delivered to $to before $when")
+      case None =>
+        directory.user(record.recipient) match
+          case None       => fail(record, List(RouteError.UnknownRecipientText))
+          case Some(user) =>
+            val channels = record.envelope.via.fold(user.channels)(k => user.channels.filter(_.kind == k))
+            walk(record, channels, Nil)
+
+  /** Tries each channel in turn until one takes the message. */
+  @tailrec
+  private def walk(record: DeliveryRecord, channels: List[ChannelIdentity], reasons: List[String]): Unit =
+    channels match
+      case Nil => fail(record, if reasons.isEmpty then List("no channel to try") else reasons.reverse)
+      case channel :: rest =>
+        attempt(record, channel) match
+          case Right(state) =>
+            val text = state match
+              case DeliveryState.Delivered(k) => s"delivered to ${record.recipient.value} via ${k.name}"
+              case _                          => s"stored for ${record.recipient.value}"
+            finish(record, state, text)
+          case Left(reason) =>
+            if wantsIntermediate(record) then
+              feedback(record, s"not delivered to ${record.recipient.value} via ${channel.kind.name}: $reason")
+            walk(record, rest, reason :: reasons)
+
+  /** Tries one channel: the final state it reached, or why it failed. */
+  private def attempt(record: DeliveryRecord, channel: ChannelIdentity): Either[String, DeliveryState] =
+    channel.kind.mode match
+      case ChannelMode.Pull => keep(record, channel.kind)
+      case ChannelMode.Push =>
+        adapters.get(channel.kind) match
+          case None                                                  => Left(s"${channel.kind.name} is not running")
+          case Some(_) if !breakers.allows(channel.kind, clock.now()) => Left(s"${channel.kind.name} is unavailable")
+          case Some(adapter)                                         => push(record, adapter, channel, 1)
+
+  /** Puts the message in the recipient's mailbox, if it has room. */
+  private def keep(record: DeliveryRecord, kind: ChannelKind): Either[String, DeliveryState] =
+    val outcome = if fits(record.recipient, record.envelope.body) then Sent else Permanent("mailbox full")
+    store.recordAttempt(record.id, Attempt(kind, 1, clock.now(), outcome))
+    outcome match
+      case Sent              => Right(DeliveryState.Stored)
+      case Permanent(reason) => Left(reason)
+      case _                 => Left("mailbox unavailable")
+
+  private def fits(owner: UserAlias, body: Body): Boolean =
+    val usage = store.mailboxUsage(owner)
+    usage.items < settings.mailboxMaxItems && usage.bytes + body.size <= settings.mailboxMaxBytes
+
+  /** Sends over a push channel, retrying a transient failure with backoff. */
+  @tailrec
+  private def push(record: DeliveryRecord, adapter: ChannelAdapter, channel: ChannelIdentity,
+                   n: Int): Either[String, DeliveryState] =
+    store.update(record.id, DeliveryState.Attempting(channel.kind, n))
+    val outcome = sendOnce(adapter, channel, Render.message(record.envelope, channel.kind))
+    val now     = clock.now()
+    store.recordAttempt(record.id, Attempt(channel.kind, n, now, outcome))
+    breakers.record(channel.kind, outcome, now).foreach(change => log.log(System.Logger.Level.WARNING, change.toString))
+    outcome match
+      case Sent              => Right(DeliveryState.Delivered(channel.kind))
+      case Permanent(reason) => Left(reason)
+      case Transient(reason, after) =>
+        retryWait(n, after).filter(_ => breakers.allows(channel.kind, now)) match
+          case Some(wait) => sleep(wait); push(record, adapter, channel, n + 1)
+          case None       => Left(reason)
+      case Ambiguous(reason) =>
+        retryWait(n, None).filter(_ => breakers.allows(channel.kind, now)) match
+          case Some(wait) => sleep(wait); push(record, adapter, channel, n + 1)
+          case None       => Left(reason)
+
+  /** The wait before the next attempt, or `None` to fail over now. */
+  private def retryWait(n: Int, asked: Option[FiniteDuration]): Option[FiniteDuration] =
+    if n >= settings.attemptsPerChannel then None
+    else asked.fold(Some(settings.backoffFor(n)))(a => Option.when(a <= settings.maxBackoff)(a))
+
+  /** One call to an adapter; an adapter that throws is taken as an ambiguous outcome. */
+  private def sendOnce(adapter: ChannelAdapter, to: ChannelIdentity, text: String): DeliveryOutcome =
+    try adapter.send(to, text)
+    catch case NonFatal(e) => Ambiguous(Option(e.getMessage).getOrElse(e.getClass.getSimpleName))
+
+  /** Every channel failed: fails at once with no retry TTL, else defers to the next round. */
+  private def fail(record: DeliveryRecord, reasons: List[String]): Unit =
+    val now = clock.now()
+    if settings.retryTtl.length <= 0 then
+      val reason = reasons.mkString("; ")
+      finish(record, DeliveryState.Failed(reason), s"could not be delivered to ${record.recipient.value}: $reason")
+    else
+      val deadline = record.deadline.getOrElse(now + settings.retryTtl)
+      val next     = Seq(now + settings.retryInterval, deadline).min
+      store.update(record.id, DeliveryState.Deferred(next), Some(deadline))
+      if record.deadline.isEmpty then
+        feedback(record, s"not delivered yet to ${record.recipient.value}; retrying until ${Render.time(deadline)}")
+
+  private def finish(record: DeliveryRecord, state: DeliveryState, text: String): Unit =
+    store.update(record.id, state)
+    feedback(record, text)
+
+  private def wantsIntermediate(record: DeliveryRecord): Boolean =
+    directory.user(record.envelope.sender).exists(_.wantsIntermediateFeedback)
+
+  /** Tells the sender about its message: a status in its mailbox when it wrote from a pull channel,
+   *  a prefixed text on its channel when it wrote from a push one. Never about a status, so
+   *  statuses cannot loop; a status that cannot be given is logged and dropped.
+   *  @param record the delivery
+   *  @param text   the status, without the message's short ID */
+  private def feedback(record: DeliveryRecord, text: String): Unit =
+    val envelope = record.envelope
+    if envelope.kind == MessageKind.Message then
+      val status = s"${envelope.id.short} $text"
+      directory.user(envelope.sender) match
+        case None => ()
+        case Some(sender) =>
+          envelope.origin.mode match
+            case ChannelMode.Pull =>
+              val body = Body.text(status)
+              if fits(sender.alias, body) then
+                val note = Envelope(ids.next(), record.recipient, envelope.origin, sender.alias, None, MessageKind.Status,
+                                    body, None, clock.now())
+                store.update(store.accept(note, sender.alias), DeliveryState.Stored)
+              else log.log(System.Logger.Level.WARNING, s"status dropped, mailbox of ${sender.alias.value} full")
+            case ChannelMode.Push =>
+              for
+                adapter  <- adapters.get(envelope.origin)
+                identity <- sender.channels.find(_.kind == envelope.origin)
+              do
+                sendOnce(adapter, identity, Render.status(status, envelope.origin)) match
+                  case Sent  => ()
+                  case other => log.log(System.Logger.Level.WARNING, s"status to ${sender.alias.value} not sent: $other")

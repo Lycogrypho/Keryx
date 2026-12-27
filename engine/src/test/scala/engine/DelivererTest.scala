@@ -1,0 +1,212 @@
+package it.grypho.scala.keryx
+package engine
+
+import core.*
+import core.DeliveryOutcome.*
+import org.scalatest.flatspec.AnyFlatSpec
+import testkit.*
+
+import scala.concurrent.duration.*
+
+/** F_0008: one delivery's walk along the recipient's channels (DN7). */
+class DelivererTest extends AnyFlatSpec:
+
+  private def alias(s: String): UserAlias = UserAlias.parse(s).fold(e => fail(e), identity)
+
+  private val ownerTg = ChannelIdentity(ChannelKind.Telegram, "1001")
+  private val owner   = User(alias("owner"), List(ownerTg, ChannelIdentity(ChannelKind.Mcp, "owner")))
+  private val agent   = User(alias("agent"), List(ChannelIdentity(ChannelKind.Mcp, "agent")))
+  private val phone   = User(alias("phone"), List(ChannelIdentity(ChannelKind.Telegram, "2002")))
+  private val directory = StaticDirectory(Seq(owner, agent, phone))
+
+  private val noTtl = EngineSettings(attemptsPerChannel = 3, backoff = 1.second, maxBackoff = 10.seconds,
+                                     retryInterval = 5.minutes, retryTtl = Duration.Zero)
+  private val withTtl = noTtl.copy(retryTtl = 1.hour)
+
+  /** One scenario: a store, a clock, IDs and a Telegram adapter answering from a script. */
+  private final class Fixture(outcomes: DeliveryOutcome*)(val settings: EngineSettings = noTtl,
+                                                           val breakers: Breakers = Breakers(5, 1.minute)):
+    val clock    = ManualClock()
+    val store    = MemoryStore()
+    val ids      = CountingIds()
+    val telegram = ScriptedAdapter(ChannelKind.Telegram, outcomes*)
+    val deliverer = Deliverer(store, directory, Map(ChannelKind.Telegram -> telegram), clock, ids, settings, breakers,
+                              clock.sleep)
+
+    def send(from: User, to: User, text: String = "hello", via: Option[ChannelKind] = None,
+             kind: MessageKind = MessageKind.Message): DeliveryId =
+      val origin = from.channels.head.kind
+      store.accept(Envelope(ids.next(), from.alias, origin, to.alias, via, kind, Body.text(text), None, clock.now()), to.alias)
+
+    def state(d: DeliveryId): DeliveryState = store.delivery(d).map(_.state).getOrElse(fail("no delivery"))
+
+    def statuses(of: User): Seq[String] =
+      store.mailbox(of.alias, 100).filter(_.kind == MessageKind.Status).map(_.body.asText)
+
+  "a delivery" should "be delivered at once when the channel accepts it, and the sender told" in {
+    val f = Fixture(Sent)()
+    val d = f.send(agent, owner)
+    f.deliverer.process(d)
+    assert(f.state(d) == DeliveryState.Delivered(ChannelKind.Telegram))
+    assert(f.telegram.sent.toSeq == Seq(ownerTg -> "#0001 agent: hello"))
+    assert(f.statuses(agent) == Seq("#0001 delivered to owner via telegram"))
+  }
+
+  it should "retry a transient failure with exponential backoff" in {
+    val f = Fixture(Transient("reset", None), Transient("reset", None), Sent)()
+    val d = f.send(agent, owner)
+    f.deliverer.process(d)
+    assert(f.state(d) == DeliveryState.Delivered(ChannelKind.Telegram))
+    assert(f.clock.slept.toSeq == Seq(1.second, 2.seconds))
+    assert(f.store.delivery(d).map(_.attempts.map(_.number)) == Some(List(1, 2, 3)))
+  }
+
+  it should "fail over to the next channel when retries run out, and report the failed channel to a pull sender" in {
+    val f = Fixture(Transient("reset", None), Transient("reset", None), Transient("reset", None))()
+    val d = f.send(agent, owner)
+    f.deliverer.process(d)
+    assert(f.state(d) == DeliveryState.Stored)
+    assert(f.telegram.sent.size == 3)
+    assert(f.statuses(agent) == Seq("#0001 not delivered to owner via telegram: reset", "#0001 stored for owner"))
+  }
+
+  it should "fail over at once on a permanent failure" in {
+    val f = Fixture(Permanent("403 blocked"))()
+    val d = f.send(agent, owner)
+    f.deliverer.process(d)
+    assert(f.state(d) == DeliveryState.Stored)
+    assert(f.clock.slept.isEmpty)
+    assert(f.telegram.sent.size == 1)
+  }
+
+  it should "fail over at once when the channel asks to wait longer than the maximum backoff" in {
+    val f = Fixture(Transient("429", Some(30.seconds)))()
+    val d = f.send(agent, owner)
+    f.deliverer.process(d)
+    assert(f.state(d) == DeliveryState.Stored)
+    assert(f.clock.slept.isEmpty)
+  }
+
+  it should "wait as long as the channel asks, within the maximum backoff" in {
+    val f = Fixture(Transient("429", Some(7.seconds)), Sent)()
+    f.deliverer.process(f.send(agent, owner))
+    assert(f.clock.slept.toSeq == Seq(7.seconds))
+  }
+
+  it should "be stored at once for a pull recipient, without calling any adapter" in {
+    val f = Fixture()()
+    val d = f.send(owner, agent)
+    f.deliverer.process(d)
+    assert(f.state(d) == DeliveryState.Stored)
+    assert(f.store.mailbox(agent.alias, 10).map(_.body.asText) == Seq("hello"))
+  }
+
+  it should "use only the channel the sender named" in {
+    val f = Fixture()()
+    val d = f.send(agent, owner, via = Some(ChannelKind.Mcp))
+    f.deliverer.process(d)
+    assert(f.state(d) == DeliveryState.Stored)
+    assert(f.telegram.sent.isEmpty)
+  }
+
+  it should "skip a channel whose breaker is open" in {
+    val breakers = Breakers(1, 1.minute)
+    val f = Fixture()(breakers = breakers)
+    breakers.record(ChannelKind.Telegram, Transient("reset", None), f.clock.now())
+    val d = f.send(agent, owner)
+    f.deliverer.process(d)
+    assert(f.state(d) == DeliveryState.Stored)
+    assert(f.telegram.sent.isEmpty)
+  }
+
+  "a full mailbox" should "refuse the item, and the sender be told when no channel is left" in {
+    val f = Fixture()(settings = noTtl.copy(mailboxMaxItems = 1))
+    f.deliverer.process(f.send(owner, agent, text = "first"))
+    val d = f.send(owner, agent, text = "second")
+    f.deliverer.process(d)
+    assert(f.state(d) == DeliveryState.Failed("mailbox full"))
+    assert(f.store.mailbox(agent.alias, 10).map(_.body.asText) == Seq("first"))
+    assert(f.telegram.sent.last == ownerTg -> "keryx: #0002 could not be delivered to agent: mailbox full")
+  }
+
+  it should "also count bytes" in {
+    val f = Fixture()(settings = noTtl.copy(mailboxMaxBytes = 5))
+    val d = f.send(owner, agent, text = "too long")
+    f.deliverer.process(d)
+    assert(f.state(d) == DeliveryState.Failed("mailbox full"))
+  }
+
+  "a delivery with no working channel" should "fail at once when the retry TTL is zero" in {
+    val f = Fixture(Permanent("403 blocked"))()
+    val d = f.send(agent, phone)
+    f.deliverer.process(d)
+    assert(f.state(d) == DeliveryState.Failed("403 blocked"))
+    assert(f.statuses(agent).last == "#0001 could not be delivered to phone: 403 blocked")
+  }
+
+  it should "be deferred within the TTL, with one notice, and delivered on a later round" in {
+    val f = Fixture(Permanent("down"), Permanent("down"), Sent)(settings = withTtl)
+    val d = f.send(agent, phone)
+    val start = f.clock.now()
+    f.deliverer.process(d)
+    assert(f.state(d) == DeliveryState.Deferred(start + 5.minutes))
+    assert(f.store.delivery(d).flatMap(_.deadline).contains(start + 1.hour))
+    f.clock.advance(5.minutes)
+    f.deliverer.process(d)
+    assert(f.state(d) == DeliveryState.Deferred(start + 10.minutes))
+    assert(f.store.delivery(d).flatMap(_.deadline).contains(start + 1.hour))
+    f.clock.advance(5.minutes)
+    f.deliverer.process(d)
+    assert(f.state(d) == DeliveryState.Delivered(ChannelKind.Telegram))
+    val notices = f.statuses(agent).filter(_.contains("not delivered yet"))
+    assert(notices.size == 1, f.statuses(agent))
+  }
+
+  it should "fail when the TTL has passed" in {
+    val f = Fixture(Seq.fill(20)(Permanent("down"))*)(settings = withTtl)
+    val d = f.send(agent, phone)
+    f.deliverer.process(d)
+    f.clock.advance(1.hour)
+    f.deliverer.process(d)
+    assert(f.state(d).isInstanceOf[DeliveryState.Failed])
+    assert(f.statuses(agent).last.startsWith("#0001 could not be delivered to phone before "))
+  }
+
+  "feedback" should "go to a push sender's own channel, final statuses only by default" in {
+    val f = Fixture(Permanent("403 blocked"))()
+    f.deliverer.process(f.send(owner, phone))
+    assert(f.telegram.sent.toSeq == Seq(
+      ChannelIdentity(ChannelKind.Telegram, "2002") -> "#0001 owner: hello",
+      ownerTg -> "keryx: #0001 could not be delivered to phone: 403 blocked"))
+  }
+
+  it should "never be given about a status, so statuses cannot loop" in {
+    val f = Fixture(Permanent("403 blocked"))()
+    val d = f.send(agent, phone, kind = MessageKind.Status)
+    f.deliverer.process(d)
+    assert(f.statuses(agent).isEmpty)
+  }
+
+  "a message" should "be truncated to the channel's limit with an ellipsis" in {
+    val f = Fixture(Sent)()
+    f.deliverer.process(f.send(agent, phone, text = "x" * 5000))
+    val text = f.telegram.sent.head._2
+    assert(text.length == 4096)
+    assert(text.endsWith("…"))
+  }
+
+  "a delivery to a user no longer configured" should "fail" in {
+    val f = Fixture()()
+    val ghost = User(alias("ghost"), List(ChannelIdentity(ChannelKind.Mcp, "ghost")))
+    val d = f.send(agent, ghost)
+    f.deliverer.process(d)
+    assert(f.state(d).isInstanceOf[DeliveryState.Failed])
+  }
+
+  "a final delivery" should "not be processed again" in {
+    val f = Fixture(Sent)()
+    val d = f.send(agent, owner)
+    f.deliverer.process(d)
+    f.deliverer.process(d)
+    assert(f.telegram.sent.size == 1)
+  }

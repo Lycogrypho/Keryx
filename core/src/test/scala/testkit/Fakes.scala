@@ -1,0 +1,124 @@
+package it.grypho.scala.keryx
+package testkit
+
+import core.*
+
+import scala.collection.mutable
+import scala.concurrent.duration.FiniteDuration
+
+/** A clock the test moves by hand. `sleep` advances it, so code that waits runs at once.
+ *  @param start the first time, in epoch milliseconds */
+final class ManualClock(start: Long = 1_000_000L) extends Clock:
+  private var current = Timestamp.ofEpochMilli(start)
+
+  def now(): Timestamp = synchronized(current)
+
+  /** Moves the clock forward.
+   *  @param d how far */
+  def advance(d: FiniteDuration): Unit = synchronized { current = current + d }
+
+  /** Every duration passed to [[sleep]], in order. */
+  val slept: mutable.Buffer[FiniteDuration] = mutable.Buffer.empty
+
+  /** A `sleep` that advances the clock instead of waiting.
+   *  @param d the duration */
+  def sleep(d: FiniteDuration): Unit = synchronized { slept += d; current = current + d }
+
+/** IDs 1, 2, 3, ... as message IDs, so tests can predict them. */
+final class CountingIds extends IdGenerator:
+  private var n = 0
+
+  def next(): MessageId = synchronized {
+    n += 1
+    CountingIds.id(n)
+  }
+
+/** The IDs [[CountingIds]] hands out. */
+object CountingIds:
+
+  /** The n-th ID.
+   *  @param n its number, below 65536
+   *  @return the ID: `n` in the first two bytes, so its short form is `#` and `n` in four hex digits */
+  def id(n: Int): MessageId =
+    MessageId.fromBytes(IArray.tabulate[Byte](MessageId.Bytes) {
+      case 0 => (n >> 8).toByte
+      case 1 => n.toByte
+      case _ => 0
+    })
+
+/** A push adapter that answers from a script and records what it was asked to send.
+ *  @param kind     its channel
+ *  @param outcomes the answers in order; when they run out, every send is `Sent` */
+final class ScriptedAdapter(val kind: ChannelKind, outcomes: DeliveryOutcome*) extends ChannelAdapter:
+  private val script = mutable.Queue(outcomes*)
+
+  /** Every call, as (address, text). */
+  val sent: mutable.Buffer[(ChannelIdentity, String)] = mutable.Buffer.empty
+
+  def send(to: ChannelIdentity, text: String): DeliveryOutcome = synchronized {
+    sent += (to -> text)
+    if script.isEmpty then DeliveryOutcome.Sent else script.dequeue()
+  }
+
+/** A [[MessageStore]] in memory, with the semantics of the SQLite one. */
+final class MemoryStore extends MessageStore:
+
+  private final case class Row(id: DeliveryId, messageId: MessageId, recipient: UserAlias, state: DeliveryState,
+                               deadline: Option[Timestamp], attempts: List[Attempt], acknowledged: Boolean)
+
+  private val messages = mutable.Map.empty[MessageId, Envelope]
+  private val rows     = mutable.LinkedHashMap.empty[DeliveryId, Row]
+  private var next     = 0L
+
+  private def record(r: Row): DeliveryRecord =
+    DeliveryRecord(r.id, messages(r.messageId), r.recipient, r.state, r.deadline, r.attempts)
+
+  def accept(envelope: Envelope, recipient: UserAlias): DeliveryId = synchronized {
+    if !messages.contains(envelope.id) then messages(envelope.id) = envelope
+    next += 1
+    val id = DeliveryId(next)
+    rows(id) = Row(id, envelope.id, recipient, DeliveryState.Accepted, None, Nil, false)
+    id
+  }
+
+  def update(id: DeliveryId, state: DeliveryState, deadline: Option[Timestamp] = None): Unit = synchronized {
+    rows.get(id).foreach(r => rows(id) = r.copy(state = state, deadline = deadline.orElse(r.deadline)))
+  }
+
+  def recordAttempt(id: DeliveryId, attempt: Attempt): Unit = synchronized {
+    rows.get(id).foreach(r => rows(id) = r.copy(attempts = r.attempts :+ attempt))
+  }
+
+  def delivery(id: DeliveryId): Option[DeliveryRecord] = synchronized(rows.get(id).map(record))
+
+  def pending(): Seq[DeliveryRecord] = synchronized(rows.values.filterNot(_.state.isFinal).map(record).toSeq)
+
+  def due(now: Timestamp): Seq[DeliveryRecord] = synchronized {
+    rows.values.collect { case r @ Row(_, _, _, DeliveryState.Deferred(t), _, _, _) if !now.isBefore(t) => r }
+      .map(record).toSeq
+  }
+
+  private def stored(owner: UserAlias): Seq[Row] =
+    rows.values.filter(r => r.recipient == owner && r.state == DeliveryState.Stored && !r.acknowledged).toSeq
+      .sortBy(r => (messages(r.messageId).received.epochMilli, r.id.value))
+
+  def mailbox(owner: UserAlias, max: Int): Seq[MailboxItem] = synchronized {
+    stored(owner).take(max).map { r =>
+      val e = messages(r.messageId)
+      MailboxItem(e.id, e.sender, false, e.origin, e.received, e.kind, e.body)
+    }
+  }
+
+  def acknowledge(owner: UserAlias, ids: Seq[MessageId]): Int = synchronized {
+    val hit = stored(owner).filter(r => ids.contains(r.messageId))
+    hit.foreach(r => rows(r.id) = r.copy(acknowledged = true))
+    hit.size
+  }
+
+  def mailboxUsage(owner: UserAlias): MailboxUsage = synchronized {
+    val items = stored(owner)
+    MailboxUsage(items.size, items.map(r => messages(r.messageId).body.size.toLong).sum)
+  }
+
+  /** Every delivery, for assertions. */
+  def all: Seq[DeliveryRecord] = synchronized(rows.values.map(record).toSeq)

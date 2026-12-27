@@ -32,7 +32,12 @@ lazy val core = module("core")
 // Every other module sees core's test helpers (the `testkit` package) as well as core itself.
 lazy val coreWithTests = core % "compile->compile;test->test"
 
-lazy val engine   = module("engine").dependsOn(coreWithTests)
+lazy val engine = module("engine")
+  .dependsOn(coreWithTests)
+  .settings(
+    // Structured concurrency on virtual threads (DN15, F_0008).
+    libraryDependencies += "com.softwaremill.ox" %% "core" % "1.1.3"
+  )
 lazy val store = module("store")
   .dependsOn(coreWithTests)
   .settings(

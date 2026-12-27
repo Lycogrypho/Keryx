@@ -2,10 +2,12 @@ package it.grypho.scala.keryx
 package app
 
 import core.*
+import engine.EngineSettings
 import org.scalatest.flatspec.AnyFlatSpec
 
 import java.nio.file.attribute.PosixFilePermissions
 import java.nio.file.{Files, Path}
+import scala.concurrent.duration.*
 
 /** F_0005: the configuration file, its checks, and the secrets file (DN13). */
 class ConfigLoaderTest extends AnyFlatSpec:
@@ -73,6 +75,26 @@ class ConfigLoaderTest extends AnyFlatSpec:
 
   it should "describe itself with its users and the access matrix" in {
     assert(loaded(valid).describe == Seq("2 users", "agent -> owner", "owner -> agent, owner"))
+  }
+
+  it should "take the engine's defaults when it has no engine section" in {
+    assert(loaded(valid).engine == EngineSettings())
+  }
+
+  "the engine section" should "set the engine's figures, durations and sizes in HOCON's units" in {
+    val c = loaded(valid.replace("access.default",
+      "engine { attempts-per-channel = 2, max-backoff = 20s, retry-ttl = 0, mailbox-max-bytes = 1M, workers = 4 }\n  access.default"))
+    assert(c.engine == EngineSettings(attemptsPerChannel = 2, maxBackoff = 20.seconds, retryTtl = Duration.Zero,
+                                      mailboxMaxBytes = 1024L * 1024, workers = 4))
+  }
+
+  it should "refuse an unknown key, a figure below one, and a backoff above its maximum" in {
+    val es = errors(valid.replace("access.default",
+      "engine { retries = 2, workers = 0, backoff = 1m, max-backoff = 10s, tick = 0s }\n  access.default"))
+    assert(es.exists(_.contains("retries")), es)
+    assert(es.exists(_.contains("workers")), es)
+    assert(es.exists(_.contains("backoff")), es)
+    assert(es.exists(_.contains("tick")), es)
   }
 
   "loading" should "report every error at once" in {
