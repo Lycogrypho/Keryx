@@ -163,7 +163,41 @@ class ConfigLoaderTest extends AnyFlatSpec:
     assert(twice.exists(_.contains("telegram:7")), twice)
   }
 
-  it should "refuse Telegram channels without a telegram section" in {
+  private def withGroups(groups: String): String = valid.replace("access.default", s"groups { $groups }\n  access.default")
+
+  "the groups section" should "define groups, which an access list may name" in {
+    val c = loaded(withGroups("""Team = ["owner", "agent", "Owner"]""").replace("""may-write = ["owner"]""",
+                                                                                """may-write = ["team"]"""))
+    assert(c.directory.group(alias("team")).contains(Group(alias("team"), Seq(alias("owner"), alias("agent")))))
+    assert(c.describe == Seq("2 users", "group team: agent, owner", "agent -> agent, owner; groups: team",
+                             "owner -> agent, owner; groups: team"))
+  }
+
+  it should "refuse a malformed name, an empty group and one that is not a list" in {
+    val es = errors(withGroups(""""bad name" = ["agent"], none = [], text = agent"""))
+    assert(es.exists(_.contains("bad name")), es)
+    assert(es.exists(_.contains("group 'none' has no member")), es)
+    assert(es.exists(_.contains("group 'text'")), es)
+  }
+
+  it should "refuse a user's alias as a name, and an unknown member" in {
+    val es = errors(withGroups("""owner = ["agent"], some = ["ghost"]"""))
+    assert(es.exists(_.contains("'owner' is used more than once")), es)
+    assert(es.exists(_.contains("group 'some' names an unknown user 'ghost'")), es)
+  }
+
+  it should "refuse two names that differ only in case" in {
+    val es = errors(withGroups("""team = ["agent"], Team = ["owner"]"""))
+    assert(es.exists(_.contains("'team' is used more than once")), es)
+  }
+
+  it should "refuse a group with more members than the limit" in {
+    val es = errors(withGroups("""team = ["owner", "agent"]""").replace("access.default",
+                                                                        "limits.max-group-members = 1\n  access.default"))
+    assert(es.exists(e => e.contains("team") && e.contains("max-group-members")), es)
+  }
+
+  "loading" should "refuse Telegram channels without a telegram section" in {
     assert(errors(withUser("""owner { channels = ["telegram:1"] }""")).exists(_.contains("telegram")))
   }
 

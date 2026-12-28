@@ -38,8 +38,8 @@ class SqliteMessageStoreTest extends AnyFlatSpec with BeforeAndAfter:
     Envelope(id(n), owner, ChannelKind.Telegram, to, None, MessageKind.Message, Body.text(text), None, at(received))
 
   "opening a store" should "create the schema once, and not re-apply it on reopen" in {
-    withStore(s => assert(s.schemaVersion == 3))
-    withStore(s => assert(s.schemaVersion == 3))
+    withStore(s => assert(s.schemaVersion == 4))
+    withStore(s => assert(s.schemaVersion == 4))
   }
 
   it should "upgrade a version 1 database, keeping its messages" in {
@@ -54,7 +54,7 @@ class SqliteMessageStoreTest extends AnyFlatSpec with BeforeAndAfter:
       (v1.toSeq ++ rows).foreach(st.executeUpdate)
     finally conn.close()
     withStore { s =>
-      assert(s.schemaVersion == 3)
+      assert(s.schemaVersion == 4)
       assert(s.mailbox(agent, 10).map(i => (i.body.asText, i.inReplyTo)) == Seq(("hi", None)))
       assert(s.received(agent, id(1)))
     }
@@ -216,5 +216,10 @@ class SqliteMessageStoreTest extends AnyFlatSpec with BeforeAndAfter:
       val d2 = s.accept(e, owner)
       assert(d1 != d2)
       assert(s.delivery(d2).map(_.recipient).contains(owner))
+      s.accept(envelope(61), agent)
+      s.update(d2, DeliveryState.Stored)
+      assert(s.deliveriesOf(e.id).map(r => (r.id, r.recipient, r.state)) ==
+        Seq((d1, agent, DeliveryState.Accepted), (d2, owner, DeliveryState.Stored)))
+      assert(s.deliveriesOf(id(62)).isEmpty)
     }
   }

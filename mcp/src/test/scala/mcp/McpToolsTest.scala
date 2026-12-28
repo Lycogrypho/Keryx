@@ -31,6 +31,7 @@ class McpToolsTest extends AnyFlatSpec:
       answer
     def original(reader: UserAlias, channel: ChannelKind, ref: String): Option[Original] = None
     def recipients(sender: UserAlias): Seq[UserAlias] = Seq(agent, owner)
+    def groups(sender: UserAlias): Seq[UserAlias] = if sender == agent then Seq(alias("team")) else Nil
     def mailbox(who: UserAlias, max: Int): Seq[MailboxItem] =
       asked += max
       items.take(max)
@@ -92,6 +93,8 @@ class McpToolsTest extends AnyFlatSpec:
     val a = McpTools(FakeRelay()).call("recipients", agent, Map.empty)
     assert(!a.isError)
     assert(json(a.text)("recipients") == java.util.List.of("agent", "owner"))
+    assert(json(a.text)("groups") == java.util.List.of("team"))
+    assert(json(McpTools(FakeRelay()).call("recipients", owner, Map.empty).text)("groups") == java.util.List.of())
   }
 
   "mailbox" should "return the items as structured records, oldest first, saying whether more wait" in {

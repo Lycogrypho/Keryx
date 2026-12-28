@@ -146,6 +146,9 @@ final class SqliteMessageStore private (conn: Connection) extends MessageStore, 
   def delivery(id: DeliveryId): Option[DeliveryRecord] =
     deliveries("WHERE d.id = ?")(_.setLong(1, id.value)).headOption
 
+  def deliveriesOf(id: MessageId): Seq[DeliveryRecord] =
+    deliveries("WHERE d.message_id = ? ORDER BY d.id")(_.setString(1, id.value))
+
   def pending(): Seq[DeliveryRecord] =
     deliveries("WHERE d.state IN ('accepted', 'attempting', 'deferred') ORDER BY d.id")(_ => ())
 

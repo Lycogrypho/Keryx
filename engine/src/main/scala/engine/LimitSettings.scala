@@ -13,7 +13,8 @@ import scala.concurrent.duration.*
  *  @param authWindow          the window those failures are counted in
  *  @param lockoutFor          how long a lockout lasts
  *  @param maxKeys             the most keys a limiter over an open key space keeps
- *  @param ignoredLogPerMinute log lines about ignored requests a minute */
+ *  @param ignoredLogPerMinute log lines about ignored requests a minute
+ *  @param maxGroupMembers     the most members a group may have, checked when the configuration loads (DN5) */
 final case class LimitSettings(senderPerMinute: Int = 30,
                                pairPerMinute: Int = 10,
                                duplicateWindow: FiniteDuration = 10.minutes,
@@ -23,4 +24,5 @@ final case class LimitSettings(senderPerMinute: Int = 30,
                                authWindow: FiniteDuration = 15.minutes,
                                lockoutFor: FiniteDuration = 15.minutes,
                                maxKeys: Int = 10_000,
-                               ignoredLogPerMinute: Int = 10)
+                               ignoredLogPerMinute: Int = 10,
+                               maxGroupMembers: Int = 20)

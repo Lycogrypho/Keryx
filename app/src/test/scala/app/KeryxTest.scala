@@ -65,6 +65,31 @@ class KeryxTest extends AnyFlatSpec:
     finally keryx.stop()
   }
 
+  it should "relay a message to a group's other members, and tell the sender how many got it" in {
+    val dir    = Files.createTempDirectory("keryx-app")
+    val config = ConfigLoader.parse(
+      s"""keryx {
+         |  store.path = "test.db"
+         |  access.default = ["*"]
+         |  groups { team = ["agent", "other", "third"] }
+         |  users {
+         |    agent { channels = ["mcp"], token-sha256 = "${TokenAuth.sha256Hex("agent-token")}" }
+         |    other { channels = ["mcp"], token-sha256 = "${TokenAuth.sha256Hex("other-token")}" }
+         |    third { channels = ["mcp"], token-sha256 = "${TokenAuth.sha256Hex("third-token")}" }
+         |  }
+         |}""".stripMargin, dir).fold(es => fail(es.mkString("\n")), identity)
+    val keryx = Keryx.start(config.copy(http = HttpSettings("127.0.0.1", 0)), noSecrets)
+    try
+      val agent = McpTestClient(keryx.httpPort, Some("agent-token"))
+      val (accepted, isError) = agent.call("send", Map("to" -> "team", "text" -> "meeting at ten"))
+      assert(!isError, accepted)
+      for token <- Seq("other-token", "third-token") do
+        eventually(McpTestClient(keryx.httpPort, Some(token)).call("mailbox", Map.empty)._1.contains("meeting at ten"))
+      eventually(agent.call("mailbox", Map.empty)._1.contains("delivered to 2 of 2 in team"))
+      assert(!agent.call("mailbox", Map.empty)._1.contains("meeting at ten"))
+    finally keryx.stop()
+  }
+
   it should "refuse an MCP client without a token" in {
     val keryx = Keryx.start(configIn(Files.createTempDirectory("keryx-app")), noSecrets)
     try assert(McpTestClient(keryx.httpPort, None).rpc("tools/list", Map.empty)._1 == 401)

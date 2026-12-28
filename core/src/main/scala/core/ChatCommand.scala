@@ -19,7 +19,7 @@ enum ChatCommand:
    *  @param reason why, for the usage reply */
   case Invalid(reason: String)
 
-/** The chat syntax: `/to <alias> [via <channel>] <text>`, `/who`, `/help`. */
+/** The chat syntax: `/to <alias|group> [via <channel>] <text>`, `/who`, `/help`. */
 object ChatCommand:
 
   /** What starts every text Keryx itself writes on a chat channel, so it is not taken for a user's. */
@@ -27,11 +27,11 @@ object ChatCommand:
 
   /** The usage reply. */
   val Usage: String =
-    "/to <alias> [via <channel>] <text> sends a message; a reply to a relayed message goes to its sender; " +
+    "/to <alias|group> [via <channel>] <text> sends a message; a reply to a relayed message goes to its sender; " +
     "/who lists whom you may write to; /help shows this."
 
   private val Words  = """(?s)(\S+)\s*(.*)""".r
-  private val NoText = "write the text after the recipient: /to <alias> [via <channel>] <text>"
+  private val NoText = "write the text after the recipient: /to <alias|group> [via <channel>] <text>"
 
   /** Reads a chat message.
    *  @param input the message as received

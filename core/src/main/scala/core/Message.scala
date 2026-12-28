@@ -120,7 +120,7 @@ enum MessageKind:
  *  @param id        the message's ID
  *  @param sender    who sent it
  *  @param origin    the channel it came in on
- *  @param to        the recipient
+ *  @param to        the user or group addressed; each delivery has its own recipient
  *  @param via       the channel the sender asked for, if any
  *  @param kind      a message or a status
  *  @param body      the content

@@ -25,13 +25,14 @@ class GuardedRelayTest extends AnyFlatSpec:
     def send(sender: UserAlias, origin: ChannelKind, to: String, via: Option[ChannelKind],
              text: String, inReplyTo: Option[MessageId] = None): Either[String, MessageId] =
       if refusing then Left("the recipient has no telegram channel")
-      else if recipients(sender).exists(_.value == to) then
+      else if (recipients(sender) ++ groups(sender)).exists(_.value == to) then
         sent += ((sender, to, text))
         Right(ids.next())
       else Left(RouteError.UnknownRecipientText)
     def original(reader: UserAlias, channel: ChannelKind, ref: String): Option[Original] =
       Option.when(ref == "77")(Original(CountingIds.id(7), reader))
     def recipients(sender: UserAlias): Seq[UserAlias] = Seq(other, owner)
+    def groups(sender: UserAlias): Seq[UserAlias] = Seq(alias("team"))
     def mailbox(owner: UserAlias, max: Int): Seq[MailboxItem] = Nil
     def acknowledge(owner: UserAlias, ids: Seq[MessageId]): Int = ids.size
 
@@ -72,6 +73,15 @@ class GuardedRelayTest extends AnyFlatSpec:
     (1 to 3).foreach(i => assert(send(relay, "owner", s"m$i").isRight))
     assert(send(relay, "owner", "m4").left.exists(_.contains("too many")))
     assert(send(relay, "other", "m4").isRight)
+  }
+
+  it should "limit a sender towards a group, and drop its duplicates, as towards one recipient" in {
+    val (relay, inner, _) = guarded()
+    assert(send(relay, "team", "m1").isRight)
+    assert(send(relay, "team", "m1").left.exists(_.contains("duplicate")))
+    assert(send(relay, "team", "m2").isRight)
+    assert(send(relay, "team", "m3").left.exists(_ == "too many messages to team, try again later"))
+    assert(inner.sent.size == 2)
   }
 
   it should "keep each sender's limits apart" in {
@@ -115,6 +125,7 @@ class GuardedRelayTest extends AnyFlatSpec:
   it should "pass mailbox calls through" in {
     val (relay, _, _) = guarded()
     assert(relay.recipients(agent) == Seq(other, owner))
+    assert(relay.groups(agent).map(_.value) == Seq("team"))
     assert(relay.acknowledge(agent, Seq(CountingIds.id(1))) == 1)
     assert(relay.original(agent, ChannelKind.Telegram, "77").contains(Original(CountingIds.id(7), agent)))
   }

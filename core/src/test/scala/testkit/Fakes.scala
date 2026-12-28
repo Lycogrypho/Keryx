@@ -131,5 +131,8 @@ final class MemoryStore extends MessageStore:
     MailboxUsage(items.size, items.map(r => messages(r.messageId).body.size.toLong).sum)
   }
 
+  def deliveriesOf(id: MessageId): Seq[DeliveryRecord] =
+    synchronized(rows.values.filter(_.messageId == id).map(record).toSeq)
+
   /** Every delivery, for assertions. */
   def all: Seq[DeliveryRecord] = synchronized(rows.values.map(record).toSeq)

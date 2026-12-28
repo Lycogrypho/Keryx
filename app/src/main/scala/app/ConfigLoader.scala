@@ -1,7 +1,7 @@
 package it.grypho.scala.keryx
 package app
 
-import com.typesafe.config.{Config, ConfigFactory, ConfigObject, ConfigParseOptions}
+import com.typesafe.config.{Config, ConfigFactory, ConfigObject, ConfigParseOptions, ConfigUtil}
 import core.*
 import engine.{EngineSettings, LimitSettings}
 
@@ -16,14 +16,15 @@ object ConfigLoader:
 
   private type Checked[A] = Either[List[String], A]
 
-  private val TopKeys      = Set("secrets-file", "store", "http", "telegram", "access", "engine", "limits", "users")
+  private val TopKeys      = Set("secrets-file", "store", "http", "telegram", "access", "engine", "limits", "users",
+                                 "groups")
   private val UserKeys     = Set("channels", "token-sha256", "may-write", "intermediate-feedback", "public-key")
   private val EngineKeys   = Set("attempts-per-channel", "backoff", "max-backoff", "breaker-threshold", "breaker-open-for",
                                  "retry-interval", "retry-ttl", "mailbox-max-items", "mailbox-max-bytes", "workers",
                                  "queue-capacity", "tick", "max-parts")
   private val LimitKeys    = Set("sender-per-minute", "pair-per-minute", "duplicate-window", "max-body-bytes",
                                  "ip-per-minute", "auth-failures", "auth-window", "lockout-for", "max-keys",
-                                 "ignored-log-per-minute")
+                                 "ignored-log-per-minute", "max-group-members")
   private val SectionKeys  = Map("store" -> Set("path"), "http" -> Set("host", "port"),
                                  "telegram" -> Set("bot-token-secret", "allow-bots"), "access" -> Set("default"),
                                  "engine" -> EngineKeys, "limits" -> LimitKeys)
@@ -103,11 +104,13 @@ object ConfigLoader:
       case Some(entries) => all(entries.map(e => AccessEntry.parse(e).left.map(m => List(s"keryx.access.default: $m"))))
     }
     val users  = rawUsers(k)
+    val groups = rawGroups(k)
     val engine = engineSettings(k)
     val limits = limitSettings(k)
-    val joined = for us <- users; d <- default; tg <- telegram yield crossCheck(us, d, tg)
+    val joined = for us <- users; gs <- groups; d <- default; tg <- telegram; l <- limits
+      yield crossCheck(us, gs, d, tg, l.maxGroupMembers)
     val errors = unknown ++
-      List(http, storePath, secretsFile, telegram, default, users, engine, limits).flatMap(errorsOf) ++
+      List(http, storePath, secretsFile, telegram, default, users, groups, engine, limits).flatMap(errorsOf) ++
       joined.toOption.toList.flatMap(errorsOf)
     if errors.nonEmpty then Left(errors)
     else
@@ -154,13 +157,14 @@ object ConfigLoader:
     val lockout   = span(k, "limits", "lockout-for", d.lockoutFor)
     val keys      = count(k, "limits", "max-keys", d.maxKeys)
     val ignored   = count(k, "limits", "ignored-log-per-minute", d.ignoredLogPerMinute)
-    val errors = List(sender, pair, window, body, ip, failures, authSpan, lockout, keys, ignored).flatMap(errorsOf)
+    val members   = count(k, "limits", "max-group-members", d.maxGroupMembers)
+    val errors = List(sender, pair, window, body, ip, failures, authSpan, lockout, keys, ignored, members).flatMap(errorsOf)
     if errors.nonEmpty then Left(errors)
     else
       for
         s <- sender; p <- pair; w <- window; b <- body; i <- ip; f <- failures; aw <- authSpan; l <- lockout
-        mk <- keys; ig <- ignored
-      yield LimitSettings(s, p, w, b, i, f, aw, l, mk, ig)
+        mk <- keys; ig <- ignored; mg <- members
+      yield LimitSettings(s, p, w, b, i, f, aw, l, mk, ig, mg)
 
   /** The `engine` section: each key optional, with [[EngineSettings]]'s default. */
   private def engineSettings(k: Config): Checked[EngineSettings] =
@@ -237,6 +241,26 @@ object ConfigLoader:
       for a <- alias; cs <- channels; t <- token; mw <- mayWrite; i <- intermediate; pk <- publicKey
       yield RawUser(a, cs, t, mw, i, pk)
 
+  /** The optional `groups` section: each name with the list of its members' aliases. */
+  private def rawGroups(k: Config): Checked[List[Group]] =
+    if !k.hasPath("groups") then Right(Nil)
+    else
+      Try(k.getObject("groups")).toEither.left.map(e => List(s"keryx.groups: ${e.getMessage}"))
+        .flatMap(groups => all(groups.keySet.asScala.toList.sorted.map(rawGroup(_, groups.toConfig))))
+
+  private def rawGroup(name: String, groups: Config): Checked[Group] =
+    val where = s"group '$name'"
+    val alias = UserAlias.parse(name).left.map(m => List(s"$where: $m"))
+    val members = Try(groups.getStringList(ConfigUtil.quoteString(name)).asScala.toList).toEither
+      .left.map(e => List(s"$where: ${e.getMessage}"))
+      .flatMap {
+        case Nil   => Left(List(s"$where has no member"))
+        case names => all(names.map(n => UserAlias.parse(n).left.map(m => List(s"$where: $m"))))
+      }
+    val errors = List(alias, members).flatMap(errorsOf)
+    if errors.nonEmpty then Left(errors)
+    else for a <- alias; ms <- members yield Group(a, ms.distinct)
+
   private def channel(spec: String, alias: String, where: String): Checked[ChannelIdentity] =
     val (kindText, address) = spec.split(":", 2) match
       case Array(k, a) => (k, Some(a))
@@ -250,9 +274,18 @@ object ConfigLoader:
       case (Some(ChannelKind.Telegram), _) =>
         Left(List(s"$where: a telegram channel needs the numeric chat ID, as 'telegram:123456789'"))
 
-  private def crossCheck(users: List[RawUser], default: List[AccessEntry], telegram: Option[TelegramSettings])
+  private def crossCheck(users: List[RawUser], groups: List[Group], default: List[AccessEntry],
+                         telegram: Option[TelegramSettings], maxMembers: Int)
       : Checked[(StaticDirectory, AccessPolicy, Map[String, UserAlias])] =
     def owners(as: List[UserAlias]): String = as.map(_.value).sorted.mkString(", ")
+    val known = users.map(_.alias).toSet
+    val sharedNames = (users.map(_.alias) ++ groups.map(_.name)).groupBy(identity).toList
+      .collect { case (a, as) if as.size > 1 => s"the name '${a.value}' is used more than once, by users or groups" }.sorted
+    val badGroups = groups.flatMap { g =>
+      g.members.filterNot(known).map(m => s"group '${g.name.value}' names an unknown user '${m.value}'") ++
+        Option.when(g.members.size > maxMembers)(
+          s"group '${g.name.value}' has ${g.members.size} members, more than keryx.limits.max-group-members ($maxMembers)")
+    }
     val sharedIdentities = users.flatMap(u => u.channels.map(_ -> u.alias)).groupMap(_._1)(_._2).toList
       .collect { case (id, as) if as.size > 1 =>
         s"the identity '${id.kind.name}:${id.address}' belongs to several users: ${owners(as)}" }.sorted
@@ -260,7 +293,8 @@ object ConfigLoader:
       .collect { case (_, as) if as.size > 1 => s"the same token-sha256 is given to several users: ${owners(as)}" }.sorted
     val noTelegram = Option.when(telegram.isEmpty && users.exists(_.channels.exists(_.kind == ChannelKind.Telegram)))(
       "users have telegram channels but there is no keryx.telegram section with bot-token-secret").toList
-    val access = AccessPolicy.build(users.map(_.alias), users.flatMap(u => u.mayWrite.map(u.alias -> _)).toMap, default)
-    val errors = sharedIdentities ++ sharedTokens ++ noTelegram ++ errorsOf(access)
+    val access = AccessPolicy.build(users.map(_.alias), users.flatMap(u => u.mayWrite.map(u.alias -> _)).toMap, default,
+                                    groups)
+    val errors = sharedNames ++ badGroups ++ sharedIdentities ++ sharedTokens ++ noTelegram ++ errorsOf(access)
     if errors.nonEmpty then Left(errors)
-    else access.map(a => (StaticDirectory(users.map(_.toUser)), a, users.flatMap(u => u.token.map(_ -> u.alias)).toMap))
+    else access.map(a => (StaticDirectory(users.map(_.toUser), groups), a, users.flatMap(u => u.token.map(_ -> u.alias)).toMap))

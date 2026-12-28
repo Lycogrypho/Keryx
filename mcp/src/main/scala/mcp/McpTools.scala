@@ -63,7 +63,8 @@ final class McpTools(relay: Relay):
         re   <- replyTo(args)
         id   <- relay.send(user, ChannelKind.Mcp, to, via, body, re)
       yield s"accepted ${id.short}"
-    case "recipients" => Right(json(Map("recipients" -> relay.recipients(user).map(_.value))))
+    case "recipients" =>
+      Right(json(Map("recipients" -> relay.recipients(user).map(_.value), "groups" -> relay.groups(user).map(_.value))))
     case "mailbox" =>
       maximum(args).map { max =>
         val got = relay.mailbox(user, max + 1)
@@ -152,16 +153,17 @@ object McpTools:
   /** The four tools, in the order a client lists them. */
   val specs: Seq[ToolSpec] = Seq(
     ToolSpec("send",
-      "Send a text message to a Keryx user. `to` is the recipient's alias (see `recipients`); `via` " +
-      "optionally names the channel to use. Answers `accepted #xxxx`, the short ID the recipient sees. " +
-      "Delivery happens afterwards: its outcome arrives in your mailbox as a status item.",
-      Seq(Param("to", text, required = true, "the recipient's alias"),
+      "Send a text message to a Keryx user, or to every other member of a group. `to` is the user's alias " +
+      "or the group's name (see `recipients`); `via` optionally names the channel to use. Answers " +
+      "`accepted #xxxx`, the short ID the recipient sees. Delivery happens afterwards: its outcome " +
+      "arrives in your mailbox as a status item, for a group one item with the number of members reached.",
+      Seq(Param("to", text, required = true, "the recipient's alias, or a group's name"),
           Param("text", text, required = true, "the message"),
           Param("via", text + ("enum" -> ChannelKind.values.map(_.name).toSeq), required = false,
                 "the channel to deliver on; by default the recipient's channels in their order"),
           Param("reply_to", text, required = false,
                 "the `id` of the mailbox message you are answering, so the recipient sees which one"))),
-    ToolSpec("recipients", "List the aliases you may send to.", Nil),
+    ToolSpec("recipients", "List the users (`recipients`) and the groups (`groups`) you may send to.", Nil),
     ToolSpec("mailbox",
       s"Read your unacknowledged items, oldest first: messages sent to you and the delivery statuses " +
       s"of your own messages. Each item has id, short, from, verified, channel, received, kind (message " +

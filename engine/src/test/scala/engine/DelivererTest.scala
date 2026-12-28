@@ -6,6 +6,7 @@ import core.DeliveryOutcome.*
 import org.scalatest.flatspec.AnyFlatSpec
 import testkit.*
 
+import java.util.concurrent.{CountDownLatch, TimeUnit}
 import scala.concurrent.duration.*
 
 /** F_0008: one delivery's walk along the recipient's channels (DN7). */
@@ -17,7 +18,8 @@ class DelivererTest extends AnyFlatSpec:
   private val owner   = User(alias("owner"), List(ownerTg, ChannelIdentity(ChannelKind.Mcp, "owner")))
   private val agent   = User(alias("agent"), List(ChannelIdentity(ChannelKind.Mcp, "agent")))
   private val phone   = User(alias("phone"), List(ChannelIdentity(ChannelKind.Telegram, "2002")))
-  private val directory = StaticDirectory(Seq(owner, agent, phone))
+  private val tablet  = User(alias("tablet"), List(ChannelIdentity(ChannelKind.Telegram, "3003")))
+  private val directory = StaticDirectory(Seq(owner, agent, phone, tablet))
 
   private val noTtl = EngineSettings(attemptsPerChannel = 3, backoff = 1.second, maxBackoff = 10.seconds,
                                      retryInterval = 5.minutes, retryTtl = Duration.Zero)
@@ -245,6 +247,58 @@ class DelivererTest extends AnyFlatSpec:
     val text = f.telegram.sent.head._2
     assert(text.length == 4096)
     assert(text.endsWith("…"))
+  }
+
+  /** One message from the agent to the group `team`, with a delivery per member. */
+  private def toTeam(f: Fixture, members: Seq[User], text: String = "hello"): Seq[DeliveryId] =
+    val e = Envelope(f.ids.next(), agent.alias, ChannelKind.Mcp, alias("team"), None, MessageKind.Message,
+                     Body.text(text), None, f.clock.now())
+    members.map(m => f.store.accept(e, m.alias))
+
+  "a group message" should "get one status, once every delivery is final, that counts the members and names none" in {
+    val f     = Fixture(Permanent("403 blocked"), Sent())()
+    val first +: rest = toTeam(f, Seq(phone, tablet, owner)): @unchecked
+    f.deliverer.process(first)
+    assert(f.statuses(agent).isEmpty)
+    rest.foreach(f.deliverer.process)
+    assert(f.statuses(agent) == Seq("#0001 delivered to 2 of 3 in team"))
+    assert(f.store.mailbox(agent.alias, 10).map(_.from.value) == Seq("team"))
+  }
+
+  it should "give one notice when members' deliveries are deferred" in {
+    val f  = Fixture(Permanent("down"), Permanent("down"))(settings = withTtl)
+    val ds = toTeam(f, Seq(phone, tablet))
+    ds.foreach(f.deliverer.process)
+    assert(f.statuses(agent).size == 1, f.statuses(agent))
+    assert(f.statuses(agent).head.startsWith("#0001 not delivered yet to everyone in team; retrying until "))
+    f.clock.advance(5.minutes)
+    ds.foreach(f.deliverer.process)
+    assert(f.statuses(agent).drop(1) == Seq("#0001 delivered to 2 of 2 in team"))
+  }
+
+  it should "tell the sender when it was cut" in {
+    val f = Fixture()(settings = noTtl.copy(maxParts = 2))
+    toTeam(f, Seq(phone, tablet), text = "x" * 9000).foreach(f.deliverer.process)
+    assert(f.statuses(agent) == Seq("#0001 delivered to 2 of 2 in team, cut to 2 parts on telegram"))
+  }
+
+  it should "get exactly one status when its deliveries end at the same time" in {
+    val f    = Fixture()()
+    val both = CountDownLatch(2)
+    // Each delivery that ends waits here for the other to end too, so without the deliverer's lock both
+    // see the group settled. With it they cannot meet, and the first goes on after a moment.
+    val store = new MessageStore:
+      export f.store.{update as _, *}
+      def update(id: DeliveryId, state: DeliveryState, deadline: Option[Timestamp]): Unit =
+        f.store.update(id, state, deadline)
+        if state.isFinal then
+          both.countDown()
+          both.await(300, TimeUnit.MILLISECONDS)
+    val deliverer = Deliverer(store, directory, Map(ChannelKind.Telegram -> f.telegram), f.clock, f.ids, noTtl, f.breakers,
+                              f.clock.sleep)
+    val threads = toTeam(f, Seq(phone, tablet)).map(d => Thread.ofVirtual().start(() => deliverer.process(d)))
+    threads.foreach(_.join())
+    assert(f.statuses(agent) == Seq("#0001 delivered to 2 of 2 in team"))
   }
 
   "a delivery to a user no longer configured" should "fail" in {

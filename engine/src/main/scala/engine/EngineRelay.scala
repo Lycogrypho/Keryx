@@ -3,8 +3,8 @@ package engine
 
 import core.*
 
-/** The [[Relay]] the channels call: routes a message, stores one delivery for it and hands it to
- *  the engine; reads and empties mailboxes.
+/** The [[Relay]] the channels call: routes a message, stores one delivery per recipient and hands
+ *  them to the engine; reads and empties mailboxes.
  *  @param router the relay policy
  *  @param store  the store
  *  @param submit hands a delivery to the engine; `false` when the engine's queue is full
@@ -19,17 +19,20 @@ final class EngineRelay(router: Router, store: MessageStore, submit: DeliveryId 
       route <- router.route(sender, to, via).left.map(_.message)
       _     <- Either.cond(inReplyTo.forall(store.received(sender, _)), (), EngineRelay.UnknownOriginal)
     yield
-      val envelope = Envelope(ids.next(), sender, origin, route.recipient.alias, via, MessageKind.Message,
-                              Body.text(text), None, clock.now(), inReplyTo)
-      val delivery = store.accept(envelope, route.recipient.alias)
-      // A full queue defers the delivery: the scheduler hands it to the workers on its next tick.
-      if !submit(delivery) then store.update(delivery, DeliveryState.Deferred(clock.now()))
+      val envelope = Envelope(ids.next(), sender, origin, route.to, via, MessageKind.Message, Body.text(text), None,
+                              clock.now(), inReplyTo)
+      // All stored before any is submitted: the last delivery of a group to end reports for them all.
+      val deliveries = route.destinations.map(d => store.accept(envelope, d.recipient.alias))
+      // A full queue defers a delivery: the scheduler hands it to the workers on its next tick.
+      deliveries.filterNot(submit).foreach(store.update(_, DeliveryState.Deferred(clock.now())))
       envelope.id
 
   def original(reader: UserAlias, channel: ChannelKind, ref: String): Option[Original] =
     store.deliveredAs(reader, channel, ref)
 
   def recipients(sender: UserAlias): Seq[UserAlias] = router.recipients(sender)
+
+  def groups(sender: UserAlias): Seq[UserAlias] = router.groups(sender)
 
   def mailbox(owner: UserAlias, max: Int): Seq[MailboxItem] = store.mailbox(owner, max)
 

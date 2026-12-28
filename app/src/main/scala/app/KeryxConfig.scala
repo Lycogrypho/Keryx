@@ -17,7 +17,7 @@ final case class HttpSettings(host: String, port: Int)
 final case class TelegramSettings(botTokenSecret: String, allowBots: Boolean = false)
 
 /** Keryx's configuration, decoded and checked whole (DN13).
- *  @param directory   the users
+ *  @param directory   the users and groups
  *  @param access      who may write to whom
  *  @param tokens      each token's SHA-256, lower-case hex, with the user it authenticates
  *  @param http        the HTTP server's address
@@ -33,8 +33,10 @@ final case class KeryxConfig(directory: StaticDirectory, access: AccessPolicy, t
   /** The names of the secrets the secrets file must hold. */
   def requiredSecrets: Seq[String] = telegram.map(_.botTokenSecret).toSeq
 
-  /** What `--check-config` prints of a valid configuration: the number of users, then the
-   *  effective access matrix. */
+  /** What `--check-config` prints of a valid configuration: the number of users, the groups with
+   *  their members, then the effective access matrix. */
   def describe: Seq[String] =
-    val n = directory.users.size
-    s"$n ${if n == 1 then "user" else "users"}" +: access.describe
+    val n      = directory.users.size
+    val groups = directory.groups.sortBy(_.name.value)
+      .map(g => s"group ${g.name.value}: ${g.members.map(_.value).sorted.mkString(", ")}")
+    (s"$n ${if n == 1 then "user" else "users"}" +: groups) ++ access.describe

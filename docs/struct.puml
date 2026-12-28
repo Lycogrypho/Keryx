@@ -19,7 +19,7 @@ package "core (no dependency)" as core {
     class StaticDirectory
     class AccessPolicy
     enum ChatCommand
-    class "User / ChannelIdentity / Envelope" as Model
+    class "User / Group / ChannelIdentity / Envelope" as Model
 }
 
 package "engine (Ox)" as engine {

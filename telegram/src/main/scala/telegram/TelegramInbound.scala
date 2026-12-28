@@ -49,8 +49,10 @@ final class TelegramInbound(identify: ChannelIdentity => Option[UserAlias], rela
           case None => explain(TelegramInbound.UnknownOriginal)
       case ChatCommand.Plain(_) => explain(s"not a command. ${ChatCommand.Usage}")
       case ChatCommand.Who =>
-        val names = relay.recipients(user).map(_.value)
-        answer(if names.isEmpty then "you may write to nobody" else s"you may write to ${names.mkString(", ")}")
+        val names  = relay.recipients(user).map(_.value)
+        val groups = relay.groups(user).map(_.value)
+        answer((if names.isEmpty then "you may write to nobody" else s"you may write to ${names.mkString(", ")}") +
+          (if groups.isEmpty then "" else s"; groups: ${groups.mkString(", ")}"))
       case ChatCommand.Help => answer(ChatCommand.Usage)
       case ChatCommand.Invalid(reason) => explain(s"$reason. ${ChatCommand.Usage}")
 

@@ -9,7 +9,7 @@ import scala.concurrent.duration.*
 /** A [[Relay]] that applies the abuse limits (DN8) before the relay it wraps: the body cap, the
  *  limit per sender, then the limit per sender–recipient pair and the duplicate check. The last two
  *  apply only to a recipient the sender may address, so an unknown name gets the relay's uniform
- *  error and creates no state. Refusals are logged with the sender and the reason, never the body.
+ *  error and creates no state. A group counts as one recipient. Refusals are logged with the sender and the reason, never the body.
  *  @param inner    the relay
  *  @param settings the limits
  *  @param clock    the clock */
@@ -22,7 +22,8 @@ final class GuardedRelay(inner: Relay, settings: LimitSettings, clock: Clock) ex
 
   def send(sender: UserAlias, origin: ChannelKind, to: String, via: Option[ChannelKind], text: String,
            inReplyTo: Option[MessageId] = None): Either[String, MessageId] =
-    val addressed = UserAlias.parse(to).toOption.filter(inner.recipients(sender).contains)
+    val addressed = UserAlias.parse(to).toOption
+      .filter(name => inner.recipients(sender).contains(name) || inner.groups(sender).contains(name))
     // The same answer to two messages is two messages, so the message answered counts too.
     val content = inReplyTo.fold(text)(id => s"${id.value}\n$text")
     val checked =
@@ -49,6 +50,8 @@ final class GuardedRelay(inner: Relay, settings: LimitSettings, clock: Clock) ex
     inner.original(reader, channel, ref)
 
   def recipients(sender: UserAlias): Seq[UserAlias] = inner.recipients(sender)
+
+  def groups(sender: UserAlias): Seq[UserAlias] = inner.groups(sender)
 
   def mailbox(owner: UserAlias, max: Int): Seq[MailboxItem] = inner.mailbox(owner, max)
 

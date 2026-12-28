@@ -25,6 +25,10 @@ final class Deliverer(store: MessageStore, directory: Directory, adapters: Map[C
 
   private val log = System.getLogger("keryx.engine")
 
+  /** Guards a delivery's change of state together with the look at the message's other deliveries, so
+   *  that of several members' deliveries ending at once exactly one reports to the sender. */
+  private val settling = Object()
+
   /** Takes a delivery as far as it goes now. A final delivery, or an unknown one, is left alone.
    *  @param id the delivery */
   def process(id: DeliveryId): Unit =
@@ -144,16 +148,41 @@ final class Deliverer(store: MessageStore, directory: Directory, adapters: Map[C
     else
       val deadline = record.deadline.getOrElse(now + settings.retryTtl)
       val next     = Seq(now + settings.retryInterval, deadline).min
-      store.update(record.id, DeliveryState.Deferred(next), Some(deadline))
-      if record.deadline.isEmpty then
-        feedback(record, s"not delivered yet to ${record.recipient.value}; retrying until ${Render.time(deadline)}")
+      // Only the first of a message's deliveries to be deferred gives the notice.
+      val first = settling.synchronized {
+        val none = !store.deliveriesOf(record.envelope.id).exists(_.deadline.nonEmpty)
+        store.update(record.id, DeliveryState.Deferred(next), Some(deadline))
+        none
+      }
+      if first then
+        val whom = if toGroup(record) then s"everyone in ${record.envelope.to.value}" else record.recipient.value
+        feedback(record, s"not delivered yet to $whom; retrying until ${Render.time(deadline)}")
 
+  /** Ends a delivery. The sender is told once every delivery of the message has ended: about its
+   *  recipient, or with a count for a group. */
   private def finish(record: DeliveryRecord, state: DeliveryState, text: String): Unit =
-    store.update(record.id, state)
-    feedback(record, text)
+    val all = settling.synchronized {
+      store.update(record.id, state)
+      store.deliveriesOf(record.envelope.id)
+    }
+    if all.forall(_.state.isFinal) then feedback(record, if toGroup(record) then summary(record.envelope, all) else text)
 
+  /** Whether a delivery is one member's copy of a message to a group. */
+  private def toGroup(record: DeliveryRecord): Boolean = record.envelope.to != record.recipient
+
+  /** How a message to a group ended, naming no member (DN5). */
+  private def summary(envelope: Envelope, all: Seq[DeliveryRecord]): String =
+    val states  = all.map(_.state)
+    val reached = states.count { case DeliveryState.Delivered(_) | DeliveryState.Stored => true; case _ => false }
+    val cuts    = states.collect { case DeliveryState.Delivered(k) => k }.distinct
+      .map(k => k -> Render.message(envelope, k, settings.maxParts))
+      .collect { case (k, sent) if sent.cut => s", cut to ${sent.parts.size} parts on ${k.name}" }
+    s"delivered to $reached of ${all.size} in ${envelope.to.value}${cuts.mkString}"
+
+  /** Whether to report each failed channel: as the sender wants, never for a group, whose members
+   *  the text would name. */
   private def wantsIntermediate(record: DeliveryRecord): Boolean =
-    directory.user(record.envelope.sender).exists(_.wantsIntermediateFeedback)
+    !toGroup(record) && directory.user(record.envelope.sender).exists(_.wantsIntermediateFeedback)
 
   /** Tells the sender about its message: a status in its mailbox when it wrote from a pull channel,
    *  a prefixed text on its channel when it wrote from a push one. Never about a status, so
@@ -171,7 +200,7 @@ final class Deliverer(store: MessageStore, directory: Directory, adapters: Map[C
             case ChannelMode.Pull =>
               val body = Body.text(status)
               if fits(sender.alias, body) then
-                val note = Envelope(ids.next(), record.recipient, envelope.origin, sender.alias, None, MessageKind.Status,
+                val note = Envelope(ids.next(), envelope.to, envelope.origin, sender.alias, None, MessageKind.Status,
                                     body, None, clock.now())
                 store.update(store.accept(note, sender.alias), DeliveryState.Stored)
               else log.log(System.Logger.Level.WARNING, s"status dropped, mailbox of ${sender.alias.value} full")

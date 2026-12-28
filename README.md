@@ -40,14 +40,16 @@ The runnable jar is `target/out/jvm/scala-3.10.1/keryx-app/keryx.jar`.
 2. In `keryx.conf`, list the users under `users`. Give each user its channels in order of
    preference: `telegram:<numeric Telegram user ID>` or `mcp`.
 3. Set who may write to whom: `access.default` for everyone, `may-write` for one user. `["*"]`
-   allows every user; `[]` allows none.
+   allows every user and group; `[]` allows none. To send one message to several users, define a
+   group under `groups`, such as `team = ["anna", "owner"]`. A group's name in a list allows the
+   group and each of its members.
 4. Give each MCP user a token. Choose a long random string for the MCP client, and put its
    SHA-256, in lower-case hex, in the user's `token-sha256`. Keryx never stores the token itself.
    ```
    printf '%s' 'the-token' | sha256sum
    ```
-5. Check the configuration. Keryx lists every error, or prints the users and who may write to
-   whom.
+5. Check the configuration. Keryx lists every error, or prints the number of users, the
+   groups and who may write to whom.
    ```
    java -jar keryx.jar --check-config keryx.conf
    ```
@@ -82,8 +84,8 @@ claude mcp add --transport http keryx http://127.0.0.1:8080/mcp --header "Author
 
 | Tool               | What it does                                                                    |
 |--------------------|---------------------------------------------------------------------------------|
-| `send(to, text, via?, reply_to?)` | Sends `text` to the user `to`. Answers `accepted #xxxx`; the outcome arrives later in the mailbox. `reply_to` is the `id` of the mailbox message you are answering. |
-| `recipients()`     | Lists the users you may write to.                                               |
+| `send(to, text, via?, reply_to?)` | Sends `text` to the user or group `to`. Answers `accepted #xxxx`; the outcome arrives later in the mailbox. `reply_to` is the `id` of the mailbox message you are answering. |
+| `recipients()`     | Lists the users and groups you may write to.                                    |
 | `mailbox(max?)`    | Returns unacknowledged messages and statuses, oldest first: 20 by default, at most 100. |
 | `ack(ids)`         | Removes handled items from the mailbox.                                         |
 
@@ -94,11 +96,11 @@ again. An item that answers a message has `in_reply_to`, the short ID of that me
 
 Start a chat with the bot first: a bot can write only to users who have written to it.
 
-| Command                              | What it does                     |
-|--------------------------------------|----------------------------------|
-| `/to <alias> [via <channel>] <text>` | Sends `text` to the user `alias` |
-| `/who`                               | Lists the users you may write to |
-| `/help`                              | Shows the commands               |
+| Command                              | What it does                                |
+|--------------------------------------|---------------------------------------------|
+| `/to <name> [via <channel>] <text>`  | Sends `text` to the user or group `name`    |
+| `/who`                               | Lists the users and groups you may write to |
+| `/help`                              | Shows the commands                          |
 
 To answer a message Keryx relayed to you, use Telegram's Reply and type your text without a command:
 it goes to the message's sender. With `/to`, a reply goes to the user you name. Either way the
@@ -107,6 +109,11 @@ Keryx can place only messages it relayed over Telegram, not its own replies and 
 
 A message longer than Telegram's 4096 characters arrives in numbered parts, at most 6 by default
 (`engine.max-parts`). You can reply to any of them.
+
+A message to a group reaches every member except you. Keryx reports once, when every copy has
+arrived or failed, for example `#a1b2 delivered to 3 of 4 in team`; it does not say who missed it. A
+reply to a group message goes to its sender only. `via` works for a group only when every other
+member has that channel.
 
 Keryx answers only users in its configuration, and only in private chats. Its own replies start
 with `keryx: `.

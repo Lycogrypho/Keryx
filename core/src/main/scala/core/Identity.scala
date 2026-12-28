@@ -72,6 +72,11 @@ final case class User(alias: UserAlias, channels: List[ChannelIdentity], publicK
   def wantsIntermediateFeedback: Boolean =
     intermediateFeedback.getOrElse(channels.headOption.exists(_.kind.mode == ChannelMode.Pull))
 
+/** A named list of users: one message to it reaches every member (DN5).
+ *  @param name    the group's name, in the same namespace as the users' aliases
+ *  @param members its members, each once */
+final case class Group(name: UserAlias, members: Seq[UserAlias])
+
 /** ASCII-only case folding: independent of the platform's locale, where `"I".toLowerCase` can be
  *  a dotless i. */
 private[core] object Ascii:

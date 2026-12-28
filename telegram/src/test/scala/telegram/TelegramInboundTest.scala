@@ -27,6 +27,7 @@ class TelegramInboundTest extends AnyFlatSpec:
     def original(reader: UserAlias, channel: ChannelKind, ref: String): Option[Original] =
       Option.when(reader == owner && channel == ChannelKind.Telegram && ref == "77")(Original(CountingIds.id(7), agent))
     def recipients(sender: UserAlias): Seq[UserAlias] = Seq(agent, owner)
+    def groups(sender: UserAlias): Seq[UserAlias] = if sender == agent then Seq(alias("family"), alias("team")) else Nil
     def mailbox(who: UserAlias, max: Int): Seq[MailboxItem] = Nil
     def acknowledge(who: UserAlias, ids: Seq[MessageId]): Int = 0
 
@@ -94,6 +95,12 @@ class TelegramInboundTest extends AnyFlatSpec:
     val f = Fixture()
     f.from(1001, "/who")
     assert(f.replies.toSeq == Seq("1001" -> "keryx: you may write to agent, owner"))
+  }
+
+  it should "list the groups after the users" in {
+    val f = Fixture()
+    f.from(3003, "/who")
+    assert(f.replies.toSeq == Seq("3003" -> "keryx: you may write to agent, owner; groups: family, team"))
   }
 
   "/help" should "show the usage" in {

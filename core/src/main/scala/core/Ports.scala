@@ -1,7 +1,8 @@
 package it.grypho.scala.keryx
 package core
 
-/** The configured users, read by the rest of the code instead of the configuration file (DN13). */
+/** The configured users and groups, read by the rest of the code instead of the configuration file
+ *  (DN13). */
 trait Directory:
 
   /** Every configured user. */
@@ -11,6 +12,14 @@ trait Directory:
    *  @param alias the alias
    *  @return the user, or `None` if no user has it */
   def user(alias: UserAlias): Option[User]
+
+  /** Every configured group. */
+  def groups: Seq[Group]
+
+  /** The group with this name.
+   *  @param name the name
+   *  @return the group, or `None` if no group has it */
+  def group(name: UserAlias): Option[Group]
 
   /** The user an authenticated channel identity belongs to.
    *  @param identity the identity as the channel asserted it
@@ -42,6 +51,11 @@ trait MessageStore:
    *  @param id the delivery
    *  @return the record, or `None` if there is no such delivery */
   def delivery(id: DeliveryId): Option[DeliveryRecord]
+
+  /** Every delivery of a message, in the order accepted: one, or one per member of a group.
+   *  @param id the message
+   *  @return the records, none for an unknown message */
+  def deliveriesOf(id: MessageId): Seq[DeliveryRecord]
 
   /** Every delivery that is not final, for the engine to resume at start (DN7). */
   def pending(): Seq[DeliveryRecord]
@@ -87,7 +101,7 @@ trait Relay:
   /** Accepts a message for relaying.
    *  @param sender    the sender, already identified
    *  @param origin    the channel the request came in on
-   *  @param to        the recipient as the sender wrote it
+   *  @param to        the user or group as the sender wrote it
    *  @param via       the channel the sender asked for, if any
    *  @param text      the message
    *  @param inReplyTo the message it answers, if any; the sender must have received it
@@ -106,6 +120,11 @@ trait Relay:
    *  @param sender the sender
    *  @return the recipients */
   def recipients(sender: UserAlias): Seq[UserAlias]
+
+  /** The groups a sender may address, in name order.
+   *  @param sender the sender
+   *  @return the groups' names */
+  def groups(sender: UserAlias): Seq[UserAlias]
 
   /** The unacknowledged items of a mailbox, oldest first.
    *  @param owner the mailbox's user

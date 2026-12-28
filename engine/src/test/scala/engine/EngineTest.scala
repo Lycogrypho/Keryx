@@ -54,6 +54,24 @@ class EngineTest extends AnyFlatSpec:
     assert(relay.acknowledge(agent.alias, Seq(CountingIds.id(1))) == 1)
   }
 
+  "a message to a group" should "be one message with a delivery per other member, all stored before any is submitted" in {
+    val phone  = User(alias("phone"), List(ChannelIdentity(ChannelKind.Telegram, "2002")))
+    val team   = Group(alias("team"), Seq(agent.alias, owner.alias, phone.alias))
+    val users  = StaticDirectory(Seq(owner, agent, phone), Seq(team))
+    val policy = AccessPolicy.build(users.users.map(_.alias), Map.empty, List(AccessEntry.Everyone), users.groups)
+      .fold(es => fail(es.mkString), identity)
+    val store  = MemoryStore()
+    var storedAtSubmit = List.empty[Int]
+    val relay  = EngineRelay(Router(users, policy), store, _ => { storedAtSubmit ::= store.all.size; true }, CountingIds(),
+                             ManualClock())
+    assert(relay.send(agent.alias, ChannelKind.Mcp, "Team", None, "hi") == Right(CountingIds.id(1)))
+    assert(store.all.map(_.recipient) == Seq(owner.alias, phone.alias))
+    assert(store.all.map(_.envelope.id).distinct == Seq(CountingIds.id(1)))
+    assert(store.all.map(_.envelope.to).distinct == Seq(team.name))
+    assert(storedAtSubmit == List(2, 2))
+    assert(relay.groups(agent.alias) == Seq(team.name))
+  }
+
   "a reply" should "keep the reference to a message its sender received" in {
     val store = MemoryStore()
     val relay = EngineRelay(router, store, _ => true, CountingIds(), ManualClock())
