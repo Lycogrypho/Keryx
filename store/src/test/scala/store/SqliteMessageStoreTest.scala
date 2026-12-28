@@ -38,8 +38,8 @@ class SqliteMessageStoreTest extends AnyFlatSpec with BeforeAndAfter:
     Envelope(id(n), owner, ChannelKind.Telegram, to, None, MessageKind.Message, Body.text(text), None, at(received))
 
   "opening a store" should "create the schema once, and not re-apply it on reopen" in {
-    withStore(s => assert(s.schemaVersion == 2))
-    withStore(s => assert(s.schemaVersion == 2))
+    withStore(s => assert(s.schemaVersion == 3))
+    withStore(s => assert(s.schemaVersion == 3))
   }
 
   it should "upgrade a version 1 database, keeping its messages" in {
@@ -54,7 +54,7 @@ class SqliteMessageStoreTest extends AnyFlatSpec with BeforeAndAfter:
       (v1.toSeq ++ rows).foreach(st.executeUpdate)
     finally conn.close()
     withStore { s =>
-      assert(s.schemaVersion == 2)
+      assert(s.schemaVersion == 3)
       assert(s.mailbox(agent, 10).map(i => (i.body.asText, i.inReplyTo)) == Seq(("hi", None)))
       assert(s.received(agent, id(1)))
     }
@@ -104,7 +104,7 @@ class SqliteMessageStoreTest extends AnyFlatSpec with BeforeAndAfter:
     val outcomes = Seq(DeliveryOutcome.Sent(), DeliveryOutcome.Sent(Some("77")), DeliveryOutcome.Transient("429", Some(30.seconds)),
                        DeliveryOutcome.Transient("reset", None), DeliveryOutcome.Permanent("403 blocked"),
                        DeliveryOutcome.Ambiguous("timeout after send"))
-    val attempts = outcomes.zipWithIndex.map((o, n) => Attempt(ChannelKind.Telegram, n + 1, at(100 + n), o)).toList
+    val attempts = outcomes.zipWithIndex.map((o, n) => Attempt(ChannelKind.Telegram, n + 1, at(100 + n), o, part = n + 2)).toList
     withStore { s =>
       val d = s.accept(envelope(4), agent)
       attempts.foreach(s.recordAttempt(d, _))

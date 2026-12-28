@@ -105,6 +105,9 @@ it goes to the message's sender. With `/to`, a reply goes to the user you name. 
 recipient sees the short ID of the message you answered, for example `#a1b2 anna (re #c3d4): yes`.
 Keryx can place only messages it relayed over Telegram, not its own replies and statuses.
 
+A message longer than Telegram's 4096 characters arrives in numbered parts, at most 6 by default
+(`engine.max-parts`). You can reply to any of them.
+
 Keryx answers only users in its configuration, and only in private chats. Its own replies start
 with `keryx: `.
 

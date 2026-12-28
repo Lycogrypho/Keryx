@@ -90,9 +90,9 @@ class ConfigLoaderTest extends AnyFlatSpec:
 
   "the engine section" should "set the engine's figures, durations and sizes in HOCON's units" in {
     val c = loaded(valid.replace("access.default",
-      "engine { attempts-per-channel = 2, max-backoff = 20s, retry-ttl = 0, mailbox-max-bytes = 1M, workers = 4 }\n  access.default"))
+      "engine { attempts-per-channel = 2, max-backoff = 20s, retry-ttl = 0, mailbox-max-bytes = 1M, workers = 4, max-parts = 2 }\n  access.default"))
     assert(c.engine == EngineSettings(attemptsPerChannel = 2, maxBackoff = 20.seconds, retryTtl = Duration.Zero,
-                                      mailboxMaxBytes = 1024L * 1024, workers = 4))
+                                      mailboxMaxBytes = 1024L * 1024, workers = 4, maxParts = 2))
   }
 
   it should "refuse an unknown key, a figure below one, and a backoff above its maximum" in {

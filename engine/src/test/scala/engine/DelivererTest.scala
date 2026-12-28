@@ -196,8 +196,51 @@ class DelivererTest extends AnyFlatSpec:
     assert(f.statuses(agent).isEmpty)
   }
 
-  "a message" should "be truncated to the channel's limit with an ellipsis" in {
-    val f = Fixture(Sent())()
+  "a long message" should "go out in numbered parts, each an attempt of its own" in {
+    val f = Fixture(Sent(Some("70")), Sent(Some("71")), Sent(Some("72")))()
+    val d = f.send(agent, phone, text = "x" * 10_000)
+    f.deliverer.process(d)
+    assert(f.state(d) == DeliveryState.Delivered(ChannelKind.Telegram))
+    assert(f.telegram.sent.map(_._2.take(18)).toSeq == Seq("#0001 agent (1/3):", "#0001 agent (2/3):", "#0001 agent (3/3):"))
+    assert(f.store.delivery(d).map(_.attempts.map(a => (a.part, a.number))) == Some(List((1, 1), (2, 1), (3, 1))))
+    for ref <- Seq("70", "71", "72") do
+      assert(f.store.deliveredAs(phone.alias, ChannelKind.Telegram, ref).map(_.id).contains(CountingIds.id(1)), ref)
+    assert(f.statuses(agent) == Seq("#0001 delivered to phone via telegram"))
+  }
+
+  it should "retry only the part that failed" in {
+    val f = Fixture(Sent(), Transient("reset", None), Sent())()
+    f.deliverer.process(f.send(agent, phone, text = "x" * 5000))
+    assert(f.telegram.sent.map(_._2.take(17)).toSeq == Seq("#0001 agent (1/2)", "#0001 agent (2/2)", "#0001 agent (2/2)"))
+  }
+
+  it should "go on from the part that failed when the deferred retry comes" in {
+    val f = Fixture(Sent(), Permanent("down"), Sent())(settings = withTtl)
+    val d = f.send(agent, phone, text = "x" * 5000)
+    f.deliverer.process(d)
+    assert(f.state(d).isInstanceOf[DeliveryState.Deferred])
+    f.clock.advance(5.minutes)
+    f.deliverer.process(d)
+    assert(f.state(d) == DeliveryState.Delivered(ChannelKind.Telegram))
+    assert(f.telegram.sent.map(_._2.take(17)).toSeq == Seq("#0001 agent (1/2)", "#0001 agent (2/2)", "#0001 agent (2/2)"))
+  }
+
+  it should "reach the next channel whole when a part cannot be sent" in {
+    val f = Fixture(Sent(), Permanent("down"))()
+    val d = f.send(agent, owner, text = "x" * 5000)
+    f.deliverer.process(d)
+    assert(f.state(d) == DeliveryState.Stored)
+    assert(f.store.mailbox(owner.alias, 1).map(_.body.size) == Seq(5000))
+  }
+
+  it should "tell the sender when it was cut" in {
+    val f = Fixture()(settings = noTtl.copy(maxParts = 2))
+    f.deliverer.process(f.send(agent, phone, text = "x" * 9000))
+    assert(f.statuses(agent) == Seq("#0001 delivered to phone via telegram, cut to 2 parts"))
+  }
+
+  it should "be cut to the channel's limit with an ellipsis when one part is allowed" in {
+    val f = Fixture(Sent())(settings = noTtl.copy(maxParts = 1))
     f.deliverer.process(f.send(agent, phone, text = "x" * 5000))
     val text = f.telegram.sent.head._2
     assert(text.length == 4096)

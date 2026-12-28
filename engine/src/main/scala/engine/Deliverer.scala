@@ -54,7 +54,10 @@ final class Deliverer(store: MessageStore, directory: Directory, adapters: Map[C
         attempt(record, channel) match
           case Right(state) =>
             val text = state match
-              case DeliveryState.Delivered(k) => s"delivered to ${record.recipient.value} via ${k.name}"
+              case DeliveryState.Delivered(k) =>
+                val sent = Render.message(record.envelope, k, settings.maxParts)
+                s"delivered to ${record.recipient.value} via ${k.name}" +
+                  (if sent.cut then s", cut to ${sent.parts.size} parts" else "")
               case _                          => s"stored for ${record.recipient.value}"
             finish(record, state, text)
           case Left(reason) =>
@@ -70,7 +73,7 @@ final class Deliverer(store: MessageStore, directory: Directory, adapters: Map[C
         adapters.get(channel.kind) match
           case None                                                  => Left(s"${channel.kind.name} is not running")
           case Some(_) if !breakers.allows(channel.kind, clock.now()) => Left(s"${channel.kind.name} is unavailable")
-          case Some(adapter)                                         => push(record, adapter, channel, 1)
+          case Some(adapter)                                         => push(record, adapter, channel)
 
   /** Puts the message in the recipient's mailbox, if it has room. */
   private def keep(record: DeliveryRecord, kind: ChannelKind): Either[String, DeliveryState] =
@@ -85,25 +88,41 @@ final class Deliverer(store: MessageStore, directory: Directory, adapters: Map[C
     val usage = store.mailboxUsage(owner)
     usage.items < settings.mailboxMaxItems && usage.bytes + body.size <= settings.mailboxMaxBytes
 
-  /** Sends over a push channel, retrying a transient failure with backoff. */
+  /** Sends over a push channel, part by part. The parts this channel took in an earlier round are
+   *  not sent again. */
+  private def push(record: DeliveryRecord, adapter: ChannelAdapter,
+                   channel: ChannelIdentity): Either[String, DeliveryState] =
+    val sent = record.attempts.collect { case Attempt(kind, _, _, Sent(_), part) if kind == channel.kind => part }.toSet
+    val left = Render.message(record.envelope, channel.kind, settings.maxParts).parts.zipWithIndex
+      .collect { case (text, i) if !sent(i + 1) => (text, i + 1) }
+    @tailrec
+    def next(parts: List[(String, Int)]): Either[String, DeliveryState] = parts match
+      case Nil => Right(DeliveryState.Delivered(channel.kind))
+      case (text, part) :: rest =>
+        pushPart(record, adapter, channel, text, part, 1) match
+          case Left(reason) => Left(reason)
+          case Right(())    => next(rest)
+    next(left)
+
+  /** Sends one part, retrying a transient failure with backoff. */
   @tailrec
-  private def push(record: DeliveryRecord, adapter: ChannelAdapter, channel: ChannelIdentity,
-                   n: Int): Either[String, DeliveryState] =
+  private def pushPart(record: DeliveryRecord, adapter: ChannelAdapter, channel: ChannelIdentity, text: String,
+                       part: Int, n: Int): Either[String, Unit] =
     store.update(record.id, DeliveryState.Attempting(channel.kind, n))
-    val outcome = sendOnce(adapter, channel, Render.message(record.envelope, channel.kind))
+    val outcome = sendOnce(adapter, channel, text)
     val now     = clock.now()
-    store.recordAttempt(record.id, Attempt(channel.kind, n, now, outcome))
+    store.recordAttempt(record.id, Attempt(channel.kind, n, now, outcome, part))
     breakers.record(channel.kind, outcome, now).foreach(change => log.log(System.Logger.Level.WARNING, change.toString))
     outcome match
-      case Sent(_)           => Right(DeliveryState.Delivered(channel.kind))
+      case Sent(_)           => Right(())
       case Permanent(reason) => Left(reason)
       case Transient(reason, after) =>
         retryWait(n, after).filter(_ => breakers.allows(channel.kind, now)) match
-          case Some(wait) => sleep(wait); push(record, adapter, channel, n + 1)
+          case Some(wait) => sleep(wait); pushPart(record, adapter, channel, text, part, n + 1)
           case None       => Left(reason)
       case Ambiguous(reason) =>
         retryWait(n, None).filter(_ => breakers.allows(channel.kind, now)) match
-          case Some(wait) => sleep(wait); push(record, adapter, channel, n + 1)
+          case Some(wait) => sleep(wait); pushPart(record, adapter, channel, text, part, n + 1)
           case None       => Left(reason)
 
   /** The wait before the next attempt, or `None` to fail over now. */

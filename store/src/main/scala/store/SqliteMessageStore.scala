@@ -94,7 +94,8 @@ final class SqliteMessageStore private (conn: Connection) extends MessageStore, 
 
   def recordAttempt(id: DeliveryId, attempt: Attempt): Unit = locked {
     val o = Codec.outcome(attempt.outcome)
-    prepared("INSERT INTO attempt (delivery_id, channel, number, at, outcome, detail, retry_after_ms) VALUES (?, ?, ?, ?, ?, ?, ?)") { st =>
+    prepared("""INSERT INTO attempt (delivery_id, channel, number, at, outcome, detail, retry_after_ms, part)
+               |VALUES (?, ?, ?, ?, ?, ?, ?, ?)""".stripMargin) { st =>
       st.setLong(1, id.value)
       st.setString(2, attempt.channel.name)
       st.setInt(3, attempt.number)
@@ -102,6 +103,7 @@ final class SqliteMessageStore private (conn: Connection) extends MessageStore, 
       st.setString(5, o.name)
       setOptionalString(st, 6, o.detail)
       setOptionalLong(st, 7, o.retryAfterMs)
+      st.setInt(8, attempt.part)
       st.executeUpdate()
     }
   }
@@ -126,11 +128,11 @@ final class SqliteMessageStore private (conn: Connection) extends MessageStore, 
   }
 
   private def attemptsOf(id: DeliveryId): List[Attempt] =
-    prepared("SELECT channel, number, at, outcome, detail, retry_after_ms FROM attempt WHERE delivery_id = ? ORDER BY rowid") { st =>
+    prepared("SELECT channel, number, at, outcome, detail, retry_after_ms, part FROM attempt WHERE delivery_id = ? ORDER BY rowid") { st =>
       st.setLong(1, id.value)
       rows(st) { rs =>
         Attempt(Codec.channel(rs.getString(1)), rs.getInt(2), Timestamp.ofEpochMilli(rs.getLong(3)),
-                Codec.outcome(OutcomeRow(rs.getString(4), optionalString(rs, 5), optionalLong(rs, 6))))
+                Codec.outcome(OutcomeRow(rs.getString(4), optionalString(rs, 5), optionalLong(rs, 6))), rs.getInt(7))
       }
     }
 

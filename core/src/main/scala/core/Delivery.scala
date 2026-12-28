@@ -81,7 +81,8 @@ final case class MailboxUsage(items: Int, bytes: Long)
 
 /** One attempt to deliver, kept with the message so feedback can say what happened (DN3).
  *  @param channel the channel tried
- *  @param number  the attempt's number on that channel, from 1
+ *  @param number  the attempt's number on that channel, from 1 for each part
  *  @param at      when it was made
- *  @param outcome what it produced */
-final case class Attempt(channel: ChannelKind, number: Int, at: Timestamp, outcome: DeliveryOutcome)
+ *  @param outcome what it produced
+ *  @param part    which part of the message was sent, from 1; a message within the limit has one */
+final case class Attempt(channel: ChannelKind, number: Int, at: Timestamp, outcome: DeliveryOutcome, part: Int = 1)

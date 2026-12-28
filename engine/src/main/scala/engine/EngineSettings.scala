@@ -15,7 +15,9 @@ import scala.concurrent.duration.*
  *  @param mailboxMaxBytes    the most bytes a mailbox's items hold
  *  @param workers            how many deliveries run at once
  *  @param queueCapacity      how many deliveries wait for a worker before new ones are deferred
- *  @param tick               how often the scheduler looks for due deferred deliveries */
+ *  @param tick               how often the scheduler looks for due deferred deliveries
+ *  @param maxParts           the most parts a long message is split into on a push channel; 1 cuts it.
+ *                            The default holds the largest message the default limits let in */
 final case class EngineSettings(attemptsPerChannel: Int = 3,
                                 backoff: FiniteDuration = 1.second,
                                 maxBackoff: FiniteDuration = 10.seconds,
@@ -27,7 +29,8 @@ final case class EngineSettings(attemptsPerChannel: Int = 3,
                                 mailboxMaxBytes: Long = 10L * 1024 * 1024,
                                 workers: Int = 8,
                                 queueCapacity: Int = 1000,
-                                tick: FiniteDuration = 5.seconds):
+                                tick: FiniteDuration = 5.seconds,
+                                maxParts: Int = 6):
 
   /** The wait after a failed attempt.
    *  @param attempt the failed attempt's number on its channel, from 1

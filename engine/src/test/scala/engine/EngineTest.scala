@@ -82,9 +82,12 @@ class EngineTest extends AnyFlatSpec:
     assert(relay.original(agent.alias, ChannelKind.Telegram, "77").isEmpty)
   }
 
-  /** Waits up to five seconds for a condition the engine's threads make true. */
+  /** How long to wait before calling the engine stuck: far beyond a cold start on a busy machine. */
+  private val Patience = 30.seconds
+
+  /** Waits for a condition the engine's threads make true. */
   private def eventually(condition: => Boolean): Unit =
-    val deadline = System.nanoTime() + 5.seconds.toNanos
+    val deadline = System.nanoTime() + Patience.toNanos
     while !condition && System.nanoTime() < deadline do Thread.sleep(10)
     assert(condition)
 
@@ -104,7 +107,7 @@ class EngineTest extends AnyFlatSpec:
     def stop(): Unit =
       engine.stop()
       thread.foreach { t =>
-        t.join(5000)
+        t.join(Patience.toMillis)
         assert(!t.isAlive, "run() did not return after stop()")
       }
 

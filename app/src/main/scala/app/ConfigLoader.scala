@@ -20,7 +20,7 @@ object ConfigLoader:
   private val UserKeys     = Set("channels", "token-sha256", "may-write", "intermediate-feedback", "public-key")
   private val EngineKeys   = Set("attempts-per-channel", "backoff", "max-backoff", "breaker-threshold", "breaker-open-for",
                                  "retry-interval", "retry-ttl", "mailbox-max-items", "mailbox-max-bytes", "workers",
-                                 "queue-capacity", "tick")
+                                 "queue-capacity", "tick", "max-parts")
   private val LimitKeys    = Set("sender-per-minute", "pair-per-minute", "duplicate-window", "max-body-bytes",
                                  "ip-per-minute", "auth-failures", "auth-window", "lockout-for", "max-keys",
                                  "ignored-log-per-minute")
@@ -177,16 +177,18 @@ object ConfigLoader:
     val workers       = count(k, "engine", "workers", d.workers)
     val capacity      = count(k, "engine", "queue-capacity", d.queueCapacity)
     val tick          = span(k, "engine", "tick", d.tick)
+    val maxParts      = count(k, "engine", "max-parts", d.maxParts)
     val order = for b <- backoff; m <- maxBackoff yield
       Either.cond(b <= m, (), List(s"keryx.engine.backoff ($b) must not exceed keryx.engine.max-backoff ($m)"))
     val errors = List(attempts, backoff, maxBackoff, threshold, openFor, retryInterval, retryTtl, maxItems, maxBytes,
-                      workers, capacity, tick).flatMap(errorsOf) ++ order.toOption.toList.flatMap(errorsOf)
+                      workers, capacity, tick, maxParts).flatMap(errorsOf) ++ order.toOption.toList.flatMap(errorsOf)
     if errors.nonEmpty then Left(errors)
     else
       for
         a <- attempts; b <- backoff; m <- maxBackoff; th <- threshold; o <- openFor; ri <- retryInterval
         rt <- retryTtl; mi <- maxItems; mb <- maxBytes; w <- workers; c <- capacity; t <- tick
-      yield EngineSettings(a, b, m, th, o, ri, rt, mi, mb, w, c, t)
+        p <- maxParts
+      yield EngineSettings(a, b, m, th, o, ri, rt, mi, mb, w, c, t, p)
 
   private def httpSettings(k: Config): Checked[HttpSettings] =
     for
