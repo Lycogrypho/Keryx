@@ -14,17 +14,22 @@ lazy val JdkFloor = 25
 
 ThisBuild / scalacOptions ++= Seq("-deprecation", "-feature", "-release", JdkFloor.toString)
 
-// idePackagePrefix is read by the IntelliJ sbt import only, not by any sbt task.
-Global / excludeLintKeys += idePackagePrefix
+// These keys are read by the IntelliJ sbt import only, not by any sbt task.
+Global / excludeLintKeys ++= Set(idePackagePrefix, ideOutputDirectory)
 
 lazy val ScalaTestVersion = "3.2.20"
 lazy val SmackVersion     = "4.5.1"
 
-/** The settings every module shares: its package prefix and the test framework. */
+/** The settings every module shares: its package prefix, the IDE's own output folders and the test
+ *  framework. An IDE build deletes the classes it knows of; in sbt's folders, sbt then caches what is
+ *  left as a complete result (D_0046). The IDE's folders are outside the module's target, so that
+ *  sbt's `clean` leaves them alone. */
 def module(id: String): Project =
   Project(id, file(id)).settings(
     name             := s"keryx-$id",
     idePackagePrefix := Some("it.grypho.scala.keryx"),
+    Compile / ideOutputDirectory := Some((ThisBuild / baseDirectory).value / "target" / "idea" / id / "classes"),
+    Test / ideOutputDirectory    := Some((ThisBuild / baseDirectory).value / "target" / "idea" / id / "test-classes"),
     publish / skip   := true,
     libraryDependencies += "org.scalatest" %% "scalatest" % ScalaTestVersion % Test
   )
