@@ -17,7 +17,9 @@ import scala.concurrent.duration.*
  *  @param queueCapacity      how many deliveries wait for a worker before new ones are deferred
  *  @param tick               how often the scheduler looks for due deferred deliveries
  *  @param maxParts           the most parts a long message is split into on a push channel; 1 cuts it.
- *                            The default holds the largest message the default limits let in */
+ *                            The default holds the largest message the default limits let in
+ *  @param noticeInterval     the shortest time between two notices to the admin that the same channel is not
+ *                            working */
 final case class EngineSettings(attemptsPerChannel: Int = 3,
                                 backoff: FiniteDuration = 1.second,
                                 maxBackoff: FiniteDuration = 10.seconds,
@@ -30,7 +32,8 @@ final case class EngineSettings(attemptsPerChannel: Int = 3,
                                 workers: Int = 8,
                                 queueCapacity: Int = 1000,
                                 tick: FiniteDuration = 5.seconds,
-                                maxParts: Int = 6):
+                                maxParts: Int = 6,
+                                noticeInterval: FiniteDuration = 15.minutes):
 
   /** The wait after a failed attempt.
    *  @param attempt the failed attempt's number on its channel, from 1

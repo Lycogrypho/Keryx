@@ -88,6 +88,14 @@ class ConfigLoaderTest extends AnyFlatSpec:
     assert(loaded(valid).engine == EngineSettings())
   }
 
+  "the admin" should "be a configured user, and none when left out" in {
+    assert(loaded(valid).admin.isEmpty)
+    def withAdmin(name: String): String = valid.replace("access.default", s"admin = \"$name\"\n  access.default")
+    assert(loaded(withAdmin("owner")).admin.contains(alias("owner")))
+    assert(errors(withAdmin("nobody")) == List("keryx.admin names an unknown user 'nobody'"))
+    assert(errors(withAdmin("not a name")).exists(_.startsWith("keryx.admin: ")))
+  }
+
   private def withHttp(http: String): String = valid.replace("access.default", s"http { $http }\n  access.default")
 
   "the http section" should "name a keystore and the secret holding its password" in {
@@ -111,9 +119,9 @@ class ConfigLoaderTest extends AnyFlatSpec:
 
   "the engine section" should "set the engine's figures, durations and sizes in HOCON's units" in {
     val c = loaded(valid.replace("access.default",
-      "engine { attempts-per-channel = 2, max-backoff = 20s, retry-ttl = 0, mailbox-max-bytes = 1M, workers = 4, max-parts = 2 }\n  access.default"))
+      "engine { attempts-per-channel = 2, max-backoff = 20s, retry-ttl = 0, mailbox-max-bytes = 1M, workers = 4, max-parts = 2, notice-interval = 1h }\n  access.default"))
     assert(c.engine == EngineSettings(attemptsPerChannel = 2, maxBackoff = 20.seconds, retryTtl = Duration.Zero,
-                                      mailboxMaxBytes = 1024L * 1024, workers = 4, maxParts = 2))
+                                      mailboxMaxBytes = 1024L * 1024, workers = 4, maxParts = 2, noticeInterval = 1.hour))
   }
 
   it should "refuse an unknown key, a figure below one, and a backoff above its maximum" in {

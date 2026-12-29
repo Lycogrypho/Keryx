@@ -61,6 +61,14 @@ final class Breakers(threshold: Int, openFor: FiniteDuration):
       case BreakerState.Open(until) => !now.isBefore(until)
   }
 
+  /** Whether a channel's breaker is open, even if a probe may try it by now.
+   *  @param kind the channel */
+  def isOpen(kind: ChannelKind): Boolean = synchronized {
+    state(kind) match
+      case BreakerState.Closed(_) => false
+      case BreakerState.Open(_)   => true
+  }
+
   /** Records an attempt's outcome.
    *  @param kind    the channel
    *  @param outcome what the attempt produced

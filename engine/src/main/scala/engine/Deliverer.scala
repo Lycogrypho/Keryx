@@ -18,10 +18,11 @@ import scala.util.control.NonFatal
  *  @param ids       the source of status messages' IDs
  *  @param settings  the engine's figures
  *  @param breakers  the channels' circuit breakers
- *  @param sleep     how to wait between attempts */
+ *  @param sleep     how to wait between attempts
+ *  @param notices   what tells the admin of the channels' outages, if there is an admin */
 final class Deliverer(store: MessageStore, directory: Directory, adapters: Map[ChannelKind, ChannelAdapter],
                       clock: Clock, ids: IdGenerator, settings: EngineSettings, breakers: Breakers,
-                      sleep: FiniteDuration => Unit):
+                      sleep: FiniteDuration => Unit, notices: Option[OutageNotices] = None):
 
   private val log = System.getLogger("keryx.engine")
 
@@ -47,7 +48,9 @@ final class Deliverer(store: MessageStore, directory: Directory, adapters: Map[C
           case None       => fail(record, List(RouteError.UnknownRecipientText))
           case Some(user) =>
             val channels = record.envelope.via.fold(user.channels)(k => user.channels.filter(_.kind == k))
-            walk(record, channels, Nil)
+            // The statuses that come here are outage notices: one never goes over the channel it is about.
+            walk(record, if record.envelope.kind == MessageKind.Status then channels.filter(_.kind != record.envelope.origin)
+                         else channels, Nil)
 
   /** Tries each channel in turn until one takes the message. */
   @tailrec
@@ -117,6 +120,7 @@ final class Deliverer(store: MessageStore, directory: Directory, adapters: Map[C
     val now     = clock.now()
     store.recordAttempt(record.id, Attempt(channel.kind, n, now, outcome, part))
     breakers.record(channel.kind, outcome, now).foreach(change => log.log(System.Logger.Level.WARNING, change.toString))
+    notices.foreach(_.attempted(channel.kind, outcome, now))
     outcome match
       case Sent(_)           => Right(())
       case Permanent(reason) => Left(reason)

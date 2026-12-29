@@ -50,7 +50,9 @@ The runnable jar is `target/out/jvm/scala-3.10.1/keryx-app/keryx.jar`.
    ```
    printf '%s' 'the-token' | sha256sum
    ```
-5. Check the configuration. Keryx lists every error, or prints the number of users, the
+5. Optionally, name a user as `admin`. Keryx tells that user when Telegram or XMPP stops working and
+   when it works again, over the user's other channels: give the admin at least two, or `mcp`.
+6. Check the configuration. Keryx lists every error, or prints the number of users, the
    groups and who may write to whom.
    ```
    java -jar keryx.jar --check-config keryx.conf

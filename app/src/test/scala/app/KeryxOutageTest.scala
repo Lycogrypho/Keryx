@@ -10,7 +10,7 @@ import testkit.Eventually
 import java.nio.file.Files
 import scala.concurrent.duration.*
 
-/** F_0044: the whole program while Telegram cannot be reached, and after it comes back. */
+/** F_0044, F_0016: the whole program while Telegram cannot be reached, and after it comes back. */
 class KeryxOutageTest extends AnyFlatSpec:
 
   private val secrets: SecretStore = name => Option.when(name == "bot")("TOKEN")
@@ -23,6 +23,7 @@ class KeryxOutageTest extends AnyFlatSpec:
     val text =
       s"""keryx {
          |  store.path = "test.db"
+         |  admin = "agent"
          |  access.default = ["*"]
          |  telegram.bot-token-secret = "bot"
          |  users {
@@ -36,7 +37,7 @@ class KeryxOutageTest extends AnyFlatSpec:
   /** Waits long enough for refused connections, which take seconds on Windows. */
   private def eventually(condition: => Boolean): Unit = assert(Eventually.eventually()(condition))
 
-  "Keryx" should "defer a message while Telegram is unreachable, then deliver it once and tell the sender both" in {
+  "Keryx" should "defer a message while Telegram is unreachable, then deliver it once and tell the sender and the admin both" in {
     val telegram = FakeBotApi()
     val keryx    = Keryx.start(config, secrets, telegramAddress = telegram.address)
     try
@@ -49,10 +50,12 @@ class KeryxOutageTest extends AnyFlatSpec:
       val delivered = s"$short delivered to owner via telegram"
 
       eventually(statuses.exists(_.startsWith(deferred)))
+      eventually(statuses.exists(_.startsWith("telegram is not working as of ")))
       assert(!statuses.contains(delivered))
 
       telegram.start()
       eventually(statuses.contains(delivered))
+      eventually(statuses.exists(_.startsWith("telegram works again as of ")))
 
       Thread.sleep(1_000) // several more rounds: neither the message nor a status may come again
       val (path, body) = telegram.sent match

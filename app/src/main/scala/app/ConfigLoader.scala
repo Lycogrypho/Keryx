@@ -19,11 +19,11 @@ object ConfigLoader:
   private type Checked[A] = Either[List[String], A]
 
   private val TopKeys      = Set("secrets-file", "store", "http", "telegram", "access", "engine", "limits", "users",
-                                 "groups", "xmpp")
+                                 "groups", "xmpp", "admin")
   private val UserKeys     = Set("channels", "token-sha256", "may-write", "intermediate-feedback", "public-key")
   private val EngineKeys   = Set("attempts-per-channel", "backoff", "max-backoff", "breaker-threshold", "breaker-open-for",
                                  "retry-interval", "retry-ttl", "mailbox-max-items", "mailbox-max-bytes", "workers",
-                                 "queue-capacity", "tick", "max-parts")
+                                 "queue-capacity", "tick", "max-parts", "notice-interval")
   private val LimitKeys    = Set("sender-per-minute", "pair-per-minute", "duplicate-window", "max-body-bytes",
                                  "ip-per-minute", "auth-failures", "auth-window", "lockout-for", "max-keys",
                                  "ignored-log-per-minute", "max-group-members")
@@ -109,20 +109,27 @@ object ConfigLoader:
       case Some(entries) => all(entries.map(e => AccessEntry.parse(e).left.map(m => List(s"keryx.access.default: $m"))))
     }
     val users  = rawUsers(k)
+    val admin  = read(k, "admin", "keryx")(_.getString(_)).flatMap {
+      case None       => Right(None)
+      case Some(name) => UserAlias.parse(name).map(Some(_)).left.map(m => List(s"keryx.admin: $m"))
+    }
+    val strayAdmin = for us <- users; a <- admin
+      yield a.filterNot(us.map(_.alias).contains).map(n => s"keryx.admin names an unknown user '${n.value}'").toList
     val groups = rawGroups(k)
     val engine = engineSettings(k)
     val limits = limitSettings(k)
     val joined = for us <- users; gs <- groups; d <- default; tg <- telegram; x <- xmpp; l <- limits
       yield crossCheck(us, gs, d, tg, x, l.maxGroupMembers)
     val errors = unknown ++
-      List(http, storePath, secretsFile, telegram, xmpp, default, users, groups, engine, limits).flatMap(errorsOf) ++
+      List(http, storePath, secretsFile, telegram, xmpp, default, users, admin, groups, engine, limits).flatMap(errorsOf) ++
+      strayAdmin.getOrElse(Nil) ++
       joined.toOption.toList.flatMap(errorsOf)
     if errors.nonEmpty then Left(errors)
     else
       for
         (directory, access, tokens) <- joined.flatten
-        h <- http; sp <- storePath; sf <- secretsFile; tg <- telegram; x <- xmpp; e <- engine; l <- limits
-      yield KeryxConfig(directory, access, tokens, h, sp, sf, tg, e, l, x)
+        h <- http; sp <- storePath; sf <- secretsFile; tg <- telegram; x <- xmpp; e <- engine; l <- limits; a <- admin
+      yield KeryxConfig(directory, access, tokens, h, sp, sf, tg, e, l, x, a)
 
   /** An optional count in a section: at least 1. */
   private def count(k: Config, section: String, key: String, default: Int): Checked[Int] =
@@ -187,17 +194,18 @@ object ConfigLoader:
     val capacity      = count(k, "engine", "queue-capacity", d.queueCapacity)
     val tick          = span(k, "engine", "tick", d.tick)
     val maxParts      = count(k, "engine", "max-parts", d.maxParts)
+    val notice        = span(k, "engine", "notice-interval", d.noticeInterval)
     val order = for b <- backoff; m <- maxBackoff yield
       Either.cond(b <= m, (), List(s"keryx.engine.backoff ($b) must not exceed keryx.engine.max-backoff ($m)"))
     val errors = List(attempts, backoff, maxBackoff, threshold, openFor, retryInterval, retryTtl, maxItems, maxBytes,
-                      workers, capacity, tick, maxParts).flatMap(errorsOf) ++ order.toOption.toList.flatMap(errorsOf)
+                      workers, capacity, tick, maxParts, notice).flatMap(errorsOf) ++ order.toOption.toList.flatMap(errorsOf)
     if errors.nonEmpty then Left(errors)
     else
       for
         a <- attempts; b <- backoff; m <- maxBackoff; th <- threshold; o <- openFor; ri <- retryInterval
         rt <- retryTtl; mi <- maxItems; mb <- maxBytes; w <- workers; c <- capacity; t <- tick
-        p <- maxParts
-      yield EngineSettings(a, b, m, th, o, ri, rt, mi, mb, w, c, t, p)
+        p <- maxParts; n <- notice
+      yield EngineSettings(a, b, m, th, o, ri, rt, mi, mb, w, c, t, p, n)
 
   /** The `http` section. Plain HTTP that other machines can reach is refused unless allowed in so many
    *  words: the tokens would cross the network in clear (DN11). */

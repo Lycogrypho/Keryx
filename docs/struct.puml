@@ -27,6 +27,7 @@ package "engine (Ox)" as engine {
     class Engine
     class Deliverer
     class Breakers
+    class OutageNotices
     class EngineRelay
     class GuardedRelay
     class "RateLimiter / Lockout / DuplicateFilter" as Limits
@@ -99,6 +100,9 @@ EngineRelay --> Router
 EngineRelay --> MessageStore : accept, mailbox
 Engine --> Deliverer : workers
 Deliverer --> Breakers
+Deliverer --> OutageNotices
+OutageNotices --> Breakers
+OutageNotices --> MessageStore : accept
 Deliverer --> ChannelAdapter
 Deliverer --> MessageStore
 Deliverer --> Render

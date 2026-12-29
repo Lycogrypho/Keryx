@@ -39,11 +39,12 @@ final case class XmppSettings(address: String, passwordSecret: String, host: Opt
  *  @param telegram    the Telegram settings, if any user has a Telegram channel
  *  @param engine      the delivery engine's figures (DN7)
  *  @param limits      the abuse limits (DN8)
- *  @param xmpp        the XMPP settings, if any user has an XMPP channel */
+ *  @param xmpp        the XMPP settings, if any user has an XMPP channel
+ *  @param admin       the user told when a channel stops working and when it works again, if any */
 final case class KeryxConfig(directory: StaticDirectory, access: AccessPolicy, tokens: Map[String, UserAlias],
                              http: HttpSettings, storePath: Path, secretsFile: Path,
                              telegram: Option[TelegramSettings], engine: EngineSettings, limits: LimitSettings,
-                             xmpp: Option[XmppSettings] = None):
+                             xmpp: Option[XmppSettings] = None, admin: Option[UserAlias] = None):
 
   /** The names of the secrets the secrets file must hold. */
   def requiredSecrets: Seq[String] =

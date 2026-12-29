@@ -109,17 +109,18 @@ object Timestamp:
      *  @return `true` if this one is earlier */
     def isBefore(other: Timestamp): Boolean = t < other
 
-/** What a stored item is: a relayed message, or a status Keryx reports to a sender. */
+/** What a stored item is: a relayed message, or a status Keryx reports. */
 enum MessageKind:
   /** A message from a user. */
   case Message
-  /** A delivery status from Keryx to the sender (DN7). */
+  /** A delivery status from Keryx to the sender, or a notice to the admin that a channel stopped
+   *  working or works again (DN7). */
   case Status
 
 /** A message as Keryx accepted it.
  *  @param id        the message's ID
  *  @param sender    who sent it
- *  @param origin    the channel it came in on
+ *  @param origin    the channel it came in on; for an outage notice, the channel it is about
  *  @param to        the user or group addressed; each delivery has its own recipient
  *  @param via       the channel the sender asked for, if any
  *  @param kind      a message or a status
