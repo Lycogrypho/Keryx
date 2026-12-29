@@ -36,8 +36,11 @@ final class TelegramPoller(fetch: Long => Either[String, Seq[Update]], handle: U
       sleep(retryWait)
       false
 
-  /** Polls until [[stop]]. Blocks; returns within one long poll after `stop`. */
-  def run(): Unit = while !stopped do pollOnce()
+  /** Polls until [[stop]]. Blocks; returns within one long poll after `stop`, or at once when its
+   *  thread is interrupted. */
+  def run(): Unit =
+    try while !stopped do pollOnce()
+    catch case _: InterruptedException => ()
 
   /** Makes [[run]] return after the poll under way. */
   def stop(): Unit = stopped = true

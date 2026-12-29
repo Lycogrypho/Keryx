@@ -3,6 +3,8 @@ package telegram
 
 import org.scalatest.flatspec.AnyFlatSpec
 
+import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.{CountDownLatch, TimeUnit}
 import scala.collection.mutable
 import scala.concurrent.duration.*
 
@@ -53,4 +55,17 @@ class TelegramPollerTest extends AnyFlatSpec:
     f.poller.stop()
     t.join(5000)
     assert(!t.isAlive)
+  }
+
+  it should "end without an exception when it is interrupted while Telegram is unreachable (F_0044)" in {
+    val uncaught = AtomicReference[Throwable]()
+    val waiting  = CountDownLatch(1)
+    val poller   = TelegramPoller(_ => Left("cannot connect"), _ => (),
+                                  sleep = d => { waiting.countDown(); Thread.sleep(d.toMillis) })
+    val thread   = Thread.ofVirtual().uncaughtExceptionHandler((_, e) => uncaught.set(e)).start(() => poller.run())
+    assert(waiting.await(10, TimeUnit.SECONDS))
+    poller.stop()
+    thread.interrupt()
+    assert(thread.join(java.time.Duration.ofSeconds(4)), "run did not end")
+    assert(Option(uncaught.get).isEmpty)
   }

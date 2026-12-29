@@ -29,7 +29,7 @@ final case class Update(id: Long, message: Option[IncomingMessage])
  *  @param token   the bot's token
  *  @param backend the HTTP backend
  *  @param base    the API's address */
-final class TelegramApi(token: String, backend: SyncBackend, base: String = "https://api.telegram.org"):
+final class TelegramApi(token: String, backend: SyncBackend, base: String = TelegramApi.Address):
 
   private def endpoint(method: String) = uri"$base/bot$token/$method"
 
@@ -55,7 +55,7 @@ final class TelegramApi(token: String, backend: SyncBackend, base: String = "htt
    *  @param text the text, within Telegram's limit
    *  @return what the attempt produced */
   def sendMessage(chat: String, text: String): DeliveryOutcome =
-    val chatId  = chat.toLongOption.fold(ujson.Str(chat): ujson.Value)(ujson.Num(_))
+    val chatId  = chat.toLongOption.fold(ujson.Str(chat): ujson.Value)(id => ujson.Num(id.toDouble))
     val request = basicRequest
       .post(endpoint("sendMessage"))
       .contentType("application/json")
@@ -80,8 +80,11 @@ final class TelegramApi(token: String, backend: SyncBackend, base: String = "htt
       case _: SttpClientException.TimeoutException => Left(Ambiguous("no answer from Telegram in time"))
       case NonFatal(e)                             => Left(Ambiguous(s"request to Telegram failed (${e.getClass.getSimpleName})"))
 
-/** Reading the Bot API's JSON. */
+/** The Bot API's address, and reading its JSON. */
 object TelegramApi:
+
+  /** Telegram's own address of the Bot API. */
+  val Address = "https://api.telegram.org"
 
   /** An error answer as `<code> <description>`, or the code alone. */
   private def describe(code: Int, json: Option[ujson.Value]): String =

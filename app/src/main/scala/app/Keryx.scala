@@ -63,9 +63,10 @@ object Keryx:
    *  @param secrets the secrets, holding every required one
    *  @param clock   the clock
    *  @param ids     the source of message IDs
+   *  @param telegramAddress the Bot API's address
    *  @return the running relay */
   def start(config: KeryxConfig, secrets: SecretStore, clock: Clock = SystemClock,
-            ids: IdGenerator = RandomIds()): Keryx =
+            ids: IdGenerator = RandomIds(), telegramAddress: String = TelegramApi.Address): Keryx =
     val undo = scala.collection.mutable.Stack.empty[() => Unit]
     try
       val tls   = openTls(config, secrets).fold(e => throw IllegalArgumentException(e), identity)
@@ -75,7 +76,7 @@ object Keryx:
       val telegram = config.telegram.map { t =>
         val token = secrets.secret(t.botTokenSecret)
           .getOrElse(throw IllegalArgumentException(s"the secrets file has no '${t.botTokenSecret}'"))
-        (t, TelegramApi(token, DefaultSyncBackend()))
+        (t, TelegramApi(token, DefaultSyncBackend(), telegramAddress))
       }
       val adapters: Map[ChannelKind, ChannelAdapter] =
         telegram.map((_, api) => ChannelKind.Telegram -> TelegramAdapter(api)).toMap

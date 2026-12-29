@@ -2,6 +2,7 @@ package it.grypho.scala.keryx
 package app
 
 import core.SecretStore
+import engine.LimitSettings
 import http.TokenAuth
 import org.scalatest.flatspec.AnyFlatSpec
 import testkit.Keystores
@@ -14,6 +15,9 @@ class KeryxTest extends AnyFlatSpec:
 
   private val noSecrets: SecretStore = _ => None
 
+  /** Lets the tests ask for a mailbox as often as they like. */
+  private val limits = LimitSettings(ipPerMinute = 1_000_000)
+
   private def configIn(dir: java.nio.file.Path): KeryxConfig =
     val text =
       s"""keryx {
@@ -25,7 +29,7 @@ class KeryxTest extends AnyFlatSpec:
          |  }
          |}""".stripMargin
     ConfigLoader.parse(text, dir).fold(es => fail(es.mkString("\n")), identity)
-      .copy(http = HttpSettings("127.0.0.1", 0))
+      .copy(http = HttpSettings("127.0.0.1", 0), limits = limits)
 
   private def eventually(condition: => Boolean): Unit =
     val deadline = System.nanoTime() + 10.seconds.toNanos
@@ -79,7 +83,7 @@ class KeryxTest extends AnyFlatSpec:
          |    third { channels = ["mcp"], token-sha256 = "${TokenAuth.sha256Hex("third-token")}" }
          |  }
          |}""".stripMargin, dir).fold(es => fail(es.mkString("\n")), identity)
-    val keryx = Keryx.start(config.copy(http = HttpSettings("127.0.0.1", 0)), noSecrets)
+    val keryx = Keryx.start(config.copy(http = HttpSettings("127.0.0.1", 0), limits = limits), noSecrets)
     try
       val agent = McpTestClient(keryx.httpPort, Some("agent-token"))
       val (accepted, isError) = agent.call("send", Map("to" -> "team", "text" -> "meeting at ten"))
