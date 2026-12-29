@@ -66,7 +66,7 @@ final case class ChannelIdentity(kind: ChannelKind, address: String)
  *  @param alias                the user's name inside Keryx
  *  @param channels             the user's channels, in order of preference
  *  @param publicKey            the user's public key, Base64, for the later cryptography (DN9)
- *  @param intermediateFeedback whether the user wants a status for every failed attempt, if set */
+ *  @param intermediateFeedback whether the user wants a status for each channel that fails, if set */
 final case class User(alias: UserAlias, channels: List[ChannelIdentity], publicKey: Option[String] = None,
                       intermediateFeedback: Option[Boolean] = None):
 

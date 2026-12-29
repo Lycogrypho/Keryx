@@ -183,10 +183,11 @@ final class Deliverer(store: MessageStore, directory: Directory, adapters: Map[C
       .collect { case (k, sent) if sent.cut => s", cut to ${sent.parts.size} parts on ${k.name}" }
     s"delivered to $reached of ${all.size} in ${envelope.to.value}${cuts.mkString}"
 
-  /** Whether to report each failed channel: as the sender wants, never for a group, whose members
-   *  the text would name. */
+  /** Whether to report each failed channel: as the sender wants, in the first round only, which is
+   *  the one before the delivery has a deadline, and never for a group, whose members the text would
+   *  name. */
   private def wantsIntermediate(record: DeliveryRecord): Boolean =
-    !toGroup(record) && directory.user(record.envelope.sender).exists(_.wantsIntermediateFeedback)
+    record.deadline.isEmpty && !toGroup(record) && directory.user(record.envelope.sender).exists(_.wantsIntermediateFeedback)
 
   /** Tells the sender about its message: a status in its mailbox when it wrote from a pull channel,
    *  a prefixed text on its channel when it wrote from a push one. Never about a status, so

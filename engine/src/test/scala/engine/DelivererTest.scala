@@ -173,6 +173,18 @@ class DelivererTest extends AnyFlatSpec:
     assert(notices.size == 1, f.statuses(agent))
   }
 
+  it should "report a failed channel in the first round only" in {
+    val f = Fixture(Permanent("down"), Permanent("down"), Permanent("still down"), Sent())(settings = withTtl)
+    val d = f.send(agent, phone)
+    for _ <- 1 to 4 do
+      f.deliverer.process(d)
+      f.clock.advance(5.minutes)
+    val until = Render.time(ManualClock().now() + 1.hour)
+    assert(f.statuses(agent) == Seq("#0001 not delivered to phone via telegram: down",
+                                    s"#0001 not delivered yet to phone; retrying until $until",
+                                    "#0001 delivered to phone via telegram"))
+  }
+
   it should "fail when the TTL has passed" in {
     val f = Fixture(Seq.fill(20)(Permanent("down"))*)(settings = withTtl)
     val d = f.send(agent, phone)
