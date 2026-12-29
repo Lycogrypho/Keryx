@@ -54,8 +54,8 @@ The runnable jar is `target/out/jvm/scala-3.10.1/keryx-app/keryx.jar`.
    java -jar keryx.jar --check-config keryx.conf
    ```
 
-Keryx rejects unknown keys. Relative paths (`store.path`, `secrets-file`) are resolved against the
-configuration file's folder. The sample lists every setting with its default.
+Keryx rejects unknown keys. Relative paths (`store.path`, `secrets-file`, `http.tls.keystore`) are
+resolved against the configuration file's folder. The sample lists every setting with its default.
 
 ## Run
 
@@ -92,6 +92,38 @@ claude mcp add --transport http keryx http://127.0.0.1:8080/mcp --header "Author
 An item stays in the mailbox until it is acknowledged, so a client that stops halfway reads it
 again. An item that answers a message has `in_reply_to`, the short ID of that message.
 
+## Serve other machines
+
+By default only programs on the same machine can reach Keryx. On any other address Keryx requires
+HTTPS, because the tokens would otherwise cross the network in clear.
+
+1. Create a key and a self-signed certificate with the JDK's `keytool`. Name every address the
+   clients use. `keytool` asks for a password.
+   ```
+   keytool -genkeypair -alias keryx -keyalg EC -validity 825 -dname CN=keryx -ext "SAN=dns:my-host,ip:192.168.1.10" -storetype PKCS12 -keystore keryx.p12
+   ```
+2. Put the password in `secrets.conf` as `keystore-password`, and name the keystore in `keryx.conf`:
+   ```
+   http {
+     host = "0.0.0.0", port = 8443
+     tls { keystore = "keryx.p12", password-secret = "keystore-password" }
+   }
+   ```
+3. Export the certificate and give it to the clients, which must trust it. The keystore holds the
+   private key: never copy it to a client.
+   ```
+   keytool -exportcert -rfc -alias keryx -keystore keryx.p12 -file keryx.pem
+   ```
+   Claude Code and other Node.js programs read it from the environment variable
+   `NODE_EXTRA_CA_CERTS=<path to keryx.pem>`.
+
+Alternatively, keep Keryx on `127.0.0.1` behind a reverse proxy on the same machine that adds TLS.
+Every request then comes from the proxy's address, so the limits per IP address count all clients
+together.
+
+`http.allow-plaintext = true` lets Keryx serve other machines without TLS. Use it only on a network
+where nobody can listen.
+
 ## Use Keryx from Telegram
 
 Start a chat with the bot first: a bot can write only to users who have written to it.
@@ -120,8 +152,8 @@ with `keryx: `.
 
 ## Security
 
-- HTTP is plaintext. Keep the default address `127.0.0.1`, or put a TLS reverse proxy in front.
-  Keryx logs a warning when it listens on any other address.
+- Keryx refuses to serve other machines over plain HTTP, unless the configuration allows it: see
+  [Serve other machines](#serve-other-machines).
 - Keryx limits messages per sender and per pair of users, requests per IP address, and the size
   of a message. Repeated failed logins lock an address out for a while. The sample lists the
   limits.

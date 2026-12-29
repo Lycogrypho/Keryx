@@ -41,6 +41,7 @@ package "http (Jetty 12 ee11)" as http {
     class HttpServer
     class AuthFilter
     object TokenAuth
+    class Tls
     interface ClientLimits
 }
 
@@ -93,6 +94,7 @@ Deliverer --> MessageStore
 Deliverer --> Render
 SqliteMessageStore --> Migrations
 HttpServer --> AuthFilter
+HttpServer --> Tls
 AuthFilter --> TokenAuth
 AuthFilter --> ClientLimits
 McpEndpoint --> McpTools

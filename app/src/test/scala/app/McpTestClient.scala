@@ -6,14 +6,17 @@ import mcp.McpEndpoint
 
 import java.net.URI
 import java.net.http.{HttpClient, HttpRequest, HttpResponse}
+import javax.net.ssl.SSLContext
 import scala.jdk.CollectionConverters.*
 
 /** A minimal MCP client for tests: JSON-RPC over HTTP POST to Keryx's endpoint.
  *  @param port  the server's port
- *  @param token the bearer token, if any */
-final class McpTestClient(port: Int, token: Option[String]):
+ *  @param token the bearer token, if any
+ *  @param tls   the TLS context for HTTPS; without it, plain HTTP */
+final class McpTestClient(port: Int, token: Option[String], tls: Option[SSLContext] = None):
 
-  private val client = HttpClient.newHttpClient()
+  private val client = tls.fold(HttpClient.newHttpClient())(HttpClient.newBuilder().sslContext(_).build())
+  private val scheme = if tls.isDefined then "https" else "http"
   private val mapper = McpJsonDefaults.getMapper
 
   private def deep(v: Any): Any = v match
@@ -25,7 +28,7 @@ final class McpTestClient(port: Int, token: Option[String]):
    *  @return the HTTP status and, on a 200 with a result, the result */
   def rpc(method: String, params: Map[String, Any]): (Int, Option[Map[String, Any]]) =
     val body = mapper.writeValueAsString(deep(Map("jsonrpc" -> "2.0", "id" -> 1, "method" -> method, "params" -> params)))
-    val b = HttpRequest.newBuilder(URI.create(s"http://127.0.0.1:$port${McpEndpoint.Path}"))
+    val b = HttpRequest.newBuilder(URI.create(s"$scheme://127.0.0.1:$port${McpEndpoint.Path}"))
       .header("Content-Type", "application/json")
       .header("Accept", "application/json, text/event-stream")
       .POST(HttpRequest.BodyPublishers.ofString(body))

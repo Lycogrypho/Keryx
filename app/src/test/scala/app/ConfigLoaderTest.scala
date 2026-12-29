@@ -88,6 +88,27 @@ class ConfigLoaderTest extends AnyFlatSpec:
     assert(loaded(valid).engine == EngineSettings())
   }
 
+  private def withHttp(http: String): String = valid.replace("access.default", s"http { $http }\n  access.default")
+
+  "the http section" should "name a keystore and the secret holding its password" in {
+    val c = loaded(withHttp("""host = "0.0.0.0", tls { keystore = "keryx.p12", password-secret = "keystore" }"""))
+    assert(c.http == HttpSettings("0.0.0.0", 8080, Some(TlsSettings(base.resolve("keryx.p12"), "keystore"))))
+    assert(c.requiredSecrets == Seq("telegram-bot", "keystore"))
+  }
+
+  it should "refuse a host other machines can reach without TLS, naming both remedies" in {
+    val es = errors(withHttp("""host = "0.0.0.0""""))
+    assert(es.exists(e => e.contains("0.0.0.0") && e.contains("http.tls") && e.contains("http.allow-plaintext")), es)
+    assert(loaded(withHttp("""host = "0.0.0.0", allow-plaintext = true""")).http == HttpSettings("0.0.0.0", 8080))
+    assert(loaded(withHttp("host = localhost")).http == HttpSettings("localhost", 8080))
+  }
+
+  it should "refuse a tls section without its two keys, or with an unknown one" in {
+    val es = errors(withHttp("""tls { keystore = "keryx.p12", password = "secret" }"""))
+    assert(es.exists(_.contains("keryx.http.tls needs keystore and password-secret")), es)
+    assert(es.exists(_.contains("keryx.http.tls: unknown key 'password'")), es)
+  }
+
   "the engine section" should "set the engine's figures, durations and sizes in HOCON's units" in {
     val c = loaded(valid.replace("access.default",
       "engine { attempts-per-channel = 2, max-backoff = 20s, retry-ttl = 0, mailbox-max-bytes = 1M, workers = 4, max-parts = 2 }\n  access.default"))

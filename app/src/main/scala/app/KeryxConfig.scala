@@ -6,10 +6,16 @@ import engine.{EngineSettings, LimitSettings}
 
 import java.nio.file.Path
 
-/** Where the HTTP server listens (DN11).
+/** The server's keystore for HTTPS (DN11).
+ *  @param keystore       the PKCS#12 file with the private key and its certificate
+ *  @param passwordSecret the name of the secret holding its password */
+final case class TlsSettings(keystore: Path, passwordSecret: String)
+
+/** Where and how the HTTP server listens (DN11).
  *  @param host the interface to bind
- *  @param port the TCP port */
-final case class HttpSettings(host: String, port: Int)
+ *  @param port the TCP port
+ *  @param tls  the keystore for HTTPS; without it, plain HTTP */
+final case class HttpSettings(host: String, port: Int, tls: Option[TlsSettings] = None)
 
 /** The Telegram channel's settings (DN14).
  *  @param botTokenSecret the name of the secret holding the bot's token
@@ -20,7 +26,7 @@ final case class TelegramSettings(botTokenSecret: String, allowBots: Boolean = f
  *  @param directory   the users and groups
  *  @param access      who may write to whom
  *  @param tokens      each token's SHA-256, lower-case hex, with the user it authenticates
- *  @param http        the HTTP server's address
+ *  @param http        the HTTP server's address and keystore
  *  @param storePath   the SQLite database file
  *  @param secretsFile the owner-only file of secrets
  *  @param telegram    the Telegram settings, if any user has a Telegram channel
@@ -31,7 +37,7 @@ final case class KeryxConfig(directory: StaticDirectory, access: AccessPolicy, t
                              telegram: Option[TelegramSettings], engine: EngineSettings, limits: LimitSettings):
 
   /** The names of the secrets the secrets file must hold. */
-  def requiredSecrets: Seq[String] = telegram.map(_.botTokenSecret).toSeq
+  def requiredSecrets: Seq[String] = telegram.map(_.botTokenSecret).toSeq ++ http.tls.map(_.passwordSecret)
 
   /** What `--check-config` prints of a valid configuration: the number of users, the groups with
    *  their members, then the effective access matrix. */

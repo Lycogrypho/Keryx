@@ -2,6 +2,7 @@ package it.grypho.scala.keryx
 package app
 
 import org.scalatest.flatspec.AnyFlatSpec
+import testkit.Keystores
 
 import java.nio.file.{Files, Path}
 import scala.collection.mutable
@@ -64,6 +65,19 @@ class MainTest extends AnyFlatSpec:
 
   it should "accept a configuration without secrets and without a secrets file" in {
     assert(run(mcpOnly, f => Seq("--check-config", f.toString))._1 == 0)
+  }
+
+  it should "open the TLS keystore, and report one it cannot open" in {
+    val keystore = Keystores.selfSigned(Files.createTempDirectory("keryx-tls").resolve("keryx.p12"))
+    val path     = keystore.toString.replace('\\', '/')
+    val withTls  = mcpOnly.replace("access.default", s"""http.tls { keystore = "$path", password-secret = "tls" }
+                                                        |  access.default""".stripMargin)
+    def check(password: String) =
+      run(withTls, f => Seq("--check-config", f.toString), secrets = Some(s"""tls = "$password""""))
+    assert(check(Keystores.Password)._1 == 0)
+    val (code, out, _) = check("wrong")
+    assert(code == 2)
+    assert(out.exists(_.contains("keryx.p12")), out)
   }
 
   "a configuration file alone" should "start the relay" in {

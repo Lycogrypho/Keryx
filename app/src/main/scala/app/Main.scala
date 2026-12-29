@@ -48,8 +48,8 @@ object Main:
         out(Usage)
         64
 
-  /** Loads a configuration and its secrets. A configuration that needs no secret may have no
-   *  secrets file.
+  /** Loads a configuration and its secrets, and checks that the TLS keystore opens. A configuration
+   *  that needs no secret may have no secrets file.
    *  @param file the configuration file
    *  @return both, or every error found */
   def load(file: Path): Either[List[String], (KeryxConfig, SecretStore)] =
@@ -59,7 +59,7 @@ object Main:
         else FileSecretStore.load(config.secretsFile)
       secrets.flatMap { s =>
         ConfigLoader.missingSecrets(config, s) match
-          case Nil    => Right((config, s))
+          case Nil    => Keryx.openTls(config, s).left.map(List(_)).map(_ => (config, s))
           case errors => Left(errors)
       }
     }

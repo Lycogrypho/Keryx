@@ -3,7 +3,7 @@ package app
 
 import core.*
 import engine.*
-import http.{AuthFilter, HttpServer, TokenAuth}
+import http.{AuthFilter, HttpServer, Tls, TokenAuth}
 import mcp.McpEndpoint
 import store.SqliteMessageStore
 import sttp.client4.DefaultSyncBackend
@@ -47,6 +47,17 @@ object Keryx:
   /** How long Telegram may hold a poll open, in seconds. */
   private val PollSeconds = 30
 
+  /** Opens the keystore the configuration names, if any.
+   *  @param config  the checked configuration
+   *  @param secrets the secrets
+   *  @return the key and certificate for HTTPS, `None` for plain HTTP, or why they cannot be used */
+  def openTls(config: KeryxConfig, secrets: SecretStore): Either[String, Option[Tls]] =
+    config.http.tls match
+      case None => Right(None)
+      case Some(t) =>
+        secrets.secret(t.passwordSecret).toRight(s"the secrets file has no '${t.passwordSecret}'")
+          .flatMap(Tls.load(t.keystore, _)).map(Some(_))
+
   /** Starts the relay. On a failure, what was started is stopped again before the failure goes up.
    *  @param config  the checked configuration
    *  @param secrets the secrets, holding every required one
@@ -57,6 +68,7 @@ object Keryx:
             ids: IdGenerator = RandomIds()): Keryx =
     val undo = scala.collection.mutable.Stack.empty[() => Unit]
     try
+      val tls   = openTls(config, secrets).fold(e => throw IllegalArgumentException(e), identity)
       val store = SqliteMessageStore.open(config.storePath)
       undo.push(() => store.close())
 
@@ -83,7 +95,7 @@ object Keryx:
       undo.push(() => endpoint.close())
       val server = HttpServer(config.http.host, config.http.port,
                               AuthFilter(TokenAuth(config.tokens), HttpLimits(config.limits, clock)),
-                              Seq(McpEndpoint.Path -> endpoint.servlet))
+                              Seq(McpEndpoint.Path -> endpoint.servlet), tls)
       server.start()
       undo.push(() => server.stop())
 
@@ -97,7 +109,8 @@ object Keryx:
         val p       = TelegramPoller(offset => api.getUpdates(offset, PollSeconds), inbound.handle)
         (p, Thread.ofVirtual().name("keryx-telegram").start(() => p.run()))
       }
-      log.log(System.Logger.Level.INFO, s"keryx started: http on ${config.http.host}:${server.port}" +
+      val scheme = if tls.isDefined then "https" else "http"
+      log.log(System.Logger.Level.INFO, s"keryx started: $scheme on ${config.http.host}:${server.port}" +
         telegram.fold("")(_ => ", telegram polling"))
       Keryx(store, engine, engineThread, server, endpoint, poller)
     catch

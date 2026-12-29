@@ -4,6 +4,7 @@ package app
 import core.SecretStore
 import http.TokenAuth
 import org.scalatest.flatspec.AnyFlatSpec
+import testkit.Keystores
 
 import java.nio.file.Files
 import scala.concurrent.duration.*
@@ -87,6 +88,18 @@ class KeryxTest extends AnyFlatSpec:
         eventually(McpTestClient(keryx.httpPort, Some(token)).call("mailbox", Map.empty)._1.contains("meeting at ten"))
       eventually(agent.call("mailbox", Map.empty)._1.contains("delivered to 2 of 2 in team"))
       assert(!agent.call("mailbox", Map.empty)._1.contains("meeting at ten"))
+    finally keryx.stop()
+  }
+
+  it should "serve MCP over HTTPS when it has a keystore" in {
+    val dir      = Files.createTempDirectory("keryx-app")
+    val keystore = Keystores.selfSigned(dir.resolve("keryx.p12"))
+    val secrets: SecretStore = name => Option.when(name == "tls")(Keystores.Password)
+    val config   = configIn(dir).copy(http = HttpSettings("127.0.0.1", 0, Some(TlsSettings(keystore, "tls"))))
+    val keryx    = Keryx.start(config, secrets)
+    try
+      val agent = McpTestClient(keryx.httpPort, Some("agent-token"), Some(Keystores.trusting(keystore)))
+      assert(agent.call("recipients", Map.empty)._1.contains("other"))
     finally keryx.stop()
   }
 

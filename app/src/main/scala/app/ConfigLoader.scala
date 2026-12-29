@@ -4,6 +4,7 @@ package app
 import com.typesafe.config.{Config, ConfigFactory, ConfigObject, ConfigParseOptions, ConfigUtil}
 import core.*
 import engine.{EngineSettings, LimitSettings}
+import http.HttpServer
 
 import java.nio.file.Path
 import scala.concurrent.duration.*
@@ -25,7 +26,8 @@ object ConfigLoader:
   private val LimitKeys    = Set("sender-per-minute", "pair-per-minute", "duplicate-window", "max-body-bytes",
                                  "ip-per-minute", "auth-failures", "auth-window", "lockout-for", "max-keys",
                                  "ignored-log-per-minute", "max-group-members")
-  private val SectionKeys  = Map("store" -> Set("path"), "http" -> Set("host", "port"),
+  private val SectionKeys  = Map("store" -> Set("path"), "http" -> Set("host", "port", "tls", "allow-plaintext"),
+                                 "http.tls" -> Set("keystore", "password-secret"),
                                  "telegram" -> Set("bot-token-secret", "allow-bots"), "access" -> Set("default"),
                                  "engine" -> EngineKeys, "limits" -> LimitKeys)
   private val TokenShape   = "[0-9a-f]{64}".r
@@ -89,7 +91,7 @@ object ConfigLoader:
     val unknown = unknownKeys(k, TopKeys, "keryx") ++ SectionKeys.toList.sortBy(_._1).flatMap { (section, keys) =>
       Try(k.getConfig(section)).toOption.toList.flatMap(unknownKeys(_, keys, s"keryx.$section"))
     }
-    val http        = httpSettings(k)
+    val http        = httpSettings(k, base)
     val storePath   = read(k, "store.path", "keryx")(_.getString(_)).map(p => base.resolve(p.getOrElse("keryx.db")))
     val secretsFile = read(k, "secrets-file", "keryx")(_.getString(_)).map(p => base.resolve(p.getOrElse("secrets.conf")))
     val telegram    = read(k, "telegram.bot-token-secret", "keryx")(_.getString(_)).flatMap {
@@ -194,13 +196,31 @@ object ConfigLoader:
         p <- maxParts
       yield EngineSettings(a, b, m, th, o, ri, rt, mi, mb, w, c, t, p)
 
-  private def httpSettings(k: Config): Checked[HttpSettings] =
+  /** The `http` section. Plain HTTP that other machines can reach is refused unless allowed in so many
+   *  words: the tokens would cross the network in clear (DN11). */
+  private def httpSettings(k: Config, base: Path): Checked[HttpSettings] =
     for
-      host <- read(k, "http.host", "keryx")(_.getString(_))
-      port <- read(k, "http.port", "keryx")(_.getInt(_))
-      p     = port.getOrElse(8080)
-      _    <- Either.cond(p >= 1 && p <= 65535, (), List(s"keryx.http.port must be between 1 and 65535, not $p"))
-    yield HttpSettings(host.getOrElse("127.0.0.1"), p)
+      named <- read(k, "http.host", "keryx")(_.getString(_))
+      host   = named.getOrElse("127.0.0.1")
+      port  <- read(k, "http.port", "keryx")(_.getInt(_))
+      p      = port.getOrElse(8080)
+      _     <- Either.cond(p >= 1 && p <= 65535, (), List(s"keryx.http.port must be between 1 and 65535, not $p"))
+      tls   <- tlsSettings(k, base)
+      plain <- read(k, "http.allow-plaintext", "keryx")(_.getBoolean(_))
+      _     <- Either.cond(tls.isDefined || plain.contains(true) || HttpServer.isLoopback(host), (),
+                 List(s"keryx.http.host '$host' can be reached from other machines, and tokens would cross the network in " +
+                   "clear: set keryx.http.tls, or keryx.http.allow-plaintext = true if the network is trusted"))
+    yield HttpSettings(host, p, tls)
+
+  private def tlsSettings(k: Config, base: Path): Checked[Option[TlsSettings]] =
+    if !k.hasPath("http.tls") then Right(None)
+    else
+      for
+        keystore <- read(k, "http.tls.keystore", "keryx")(_.getString(_))
+        secret   <- read(k, "http.tls.password-secret", "keryx")(_.getString(_))
+        both     <- keystore.zip(secret).filter((f, s) => f.trim.nonEmpty && s.trim.nonEmpty)
+                      .toRight(List("keryx.http.tls needs keystore and password-secret"))
+      yield Some(TlsSettings(base.resolve(both._1), both._2))
 
   private def rawUsers(k: Config): Checked[List[RawUser]] =
     Try(k.getObject("users")).toOption match

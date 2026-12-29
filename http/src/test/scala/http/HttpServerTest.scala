@@ -4,11 +4,15 @@ package http
 import core.*
 import jakarta.servlet.http.{HttpServlet, HttpServletRequest, HttpServletResponse}
 import org.scalatest.flatspec.AnyFlatSpec
+import testkit.Keystores
 
+import java.io.IOException
 import java.net.URI
 import java.net.http.{HttpClient, HttpRequest, HttpResponse}
+import java.nio.file.{Files, Path}
 import scala.collection.mutable
 import scala.jdk.OptionConverters.*
+import scala.util.Using
 
 /** F_0010: Jetty with the authentication filter in front of every servlet (DN4, DN8, DN11). */
 class HttpServerTest extends AnyFlatSpec:
@@ -94,4 +98,37 @@ class HttpServerTest extends AnyFlatSpec:
 
   it should "report the port it bound" in {
     withServer(FakeLimits())(port => assert(port > 0))
+  }
+
+  /** A directory with a keystore, shared by the TLS tests: `keytool` takes about a second. */
+  private lazy val keystore: Path = Keystores.selfSigned(Files.createTempDirectory("keryx-tls").resolve("keryx.p12"))
+
+  "a server with TLS" should "answer over HTTPS with its certificate, and not over plain HTTP" in {
+    val tls    = Tls.load(keystore, Keystores.Password).fold(e => fail(e), identity)
+    val server = HttpServer("127.0.0.1", 0, AuthFilter(auth, FakeLimits()), Seq("/whoami" -> WhoAmI()), Some(tls))
+    server.start()
+    try
+      val trusting = HttpClient.newBuilder().sslContext(Keystores.trusting(keystore)).build()
+      val request  = HttpRequest.newBuilder(URI.create(s"https://127.0.0.1:${server.port}/whoami"))
+        .header("Authorization", "Bearer secret-a").GET().build()
+      val r = trusting.send(request, HttpResponse.BodyHandlers.ofString())
+      assert((r.statusCode, r.body) == (200, "agent"))
+      assert(r.headers.firstValue("Server").isEmpty)
+      intercept[IOException](get(server.port, Some("Bearer secret-a")))
+    finally server.stop()
+  }
+
+  "a keystore" should "be refused when missing, under a wrong password, or without a private key" in {
+    val certificate = keystore.resolveSibling("certificate.p12")
+    Using.resource(Files.newOutputStream(certificate))(
+      Keystores.certificateOnly(keystore).store(_, Keystores.Password.toCharArray))
+    assert(Tls.load(keystore.resolveSibling("none.p12"), "x").left.exists(_.contains("none.p12")))
+    val wrong = Tls.load(keystore, "wrong-password")
+    assert(wrong.left.exists(e => e.contains("password") && !e.contains("wrong-password")), wrong)
+    assert(Tls.load(certificate, Keystores.Password).left.exists(_.contains("private key")))
+  }
+
+  "a loopback host" should "be told from one other machines can reach" in {
+    for local <- Seq("127.0.0.1", "127.1.2.3", "localhost", "::1") do assert(HttpServer.isLoopback(local), local)
+    for open <- Seq("0.0.0.0", "::", "192.168.1.10") do assert(!HttpServer.isLoopback(open), open)
   }
