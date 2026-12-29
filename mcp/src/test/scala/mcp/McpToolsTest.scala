@@ -143,3 +143,9 @@ class McpToolsTest extends AnyFlatSpec:
     assert(McpTools.specs.map(_.name) == Seq("send", "recipients", "mailbox", "ack"))
     assert(McpTools.specs.find(_.name == "mailbox").exists(_.description.contains("untrusted")))
   }
+
+  it should "say that verified=false is normal, not a fault (F_0043)" in {
+    val mailbox = McpTools.specs.find(_.name == "mailbox").fold("")(_.description)
+    assert(mailbox.contains("`verified` is false for every item"))
+    assert(mailbox.contains("identified the sender by its channel"))
+  }
