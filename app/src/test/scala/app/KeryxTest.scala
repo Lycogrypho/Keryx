@@ -5,10 +5,9 @@ import core.SecretStore
 import engine.LimitSettings
 import http.TokenAuth
 import org.scalatest.flatspec.AnyFlatSpec
-import testkit.Keystores
+import testkit.{Eventually, Keystores}
 
 import java.nio.file.Files
-import scala.concurrent.duration.*
 
 /** F_0036: the whole program, wired as `main` wires it, on a temporary SQLite file and a free port. */
 class KeryxTest extends AnyFlatSpec:
@@ -31,10 +30,7 @@ class KeryxTest extends AnyFlatSpec:
     ConfigLoader.parse(text, dir).fold(es => fail(es.mkString("\n")), identity)
       .copy(http = HttpSettings("127.0.0.1", 0), limits = limits)
 
-  private def eventually(condition: => Boolean): Unit =
-    val deadline = System.nanoTime() + 10.seconds.toNanos
-    while !condition && System.nanoTime() < deadline do Thread.sleep(20)
-    assert(condition)
+  private def eventually(condition: => Boolean): Unit = assert(Eventually.eventually()(condition))
 
   "Keryx" should "relay an MCP message into the recipient's mailbox, tell the sender, and stop cleanly" in {
     val dir   = Files.createTempDirectory("keryx-app")

@@ -3,26 +3,28 @@
 # Keryx
 
 Keryx relays short text messages between the people and programs you configure. People write on
-Telegram; programs, such as an LLM agent, connect over MCP. Keryx delivers each message on the
+Telegram or XMPP; programs, such as an LLM agent, connect over MCP. Keryx delivers each message on the
 recipient's preferred channel, retries when a channel is down, and tells the sender the outcome.
 
 The name is the Greek κῆρυξ, "herald".
 
 ## Status
 
-Keryx is in early development and has no release yet. It supports two channels:
+Keryx is in early development and has no release yet. It supports three channels:
 
 | Channel  | How Keryx delivers                      | How a user writes to Keryx                     |
 |----------|-----------------------------------------|------------------------------------------------|
 | Telegram | Keryx sends the message to the user     | A bot, with the commands `/to`, `/who`, `/help` |
+| XMPP     | Keryx sends the message to the user     | A chat with Keryx's account, with the same commands |
 | MCP      | The client reads its mailbox when it polls | Streamable HTTP at `/mcp`, with a bearer token |
 
-XMPP, Signal, an HTTP API and a web interface are planned.
+Signal, an HTTP API and a web interface are planned.
 
 ## Requirements
 
 - JDK 25 to run Keryx; sbt 2.1.4 to build it.
 - For Telegram: a bot created with BotFather, and its token.
+- For XMPP: an account for Keryx on a server that offers TLS, and its password.
 
 ## Build
 
@@ -38,7 +40,7 @@ The runnable jar is `target/out/jvm/scala-3.10.1/keryx-app/keryx.jar`.
    `secrets.conf` holds the bot token: make it readable by its owner only. Without a `telegram`
    section, Keryx needs no secrets file.
 2. In `keryx.conf`, list the users under `users`. Give each user its channels in order of
-   preference: `telegram:<numeric Telegram user ID>` or `mcp`.
+   preference: `telegram:<numeric Telegram user ID>`, `xmpp:<address>` or `mcp`.
 3. Set who may write to whom: `access.default` for everyone, `may-write` for one user. `["*"]`
    allows every user and group; `[]` allows none. To send one message to several users, define a
    group under `groups`, such as `team = ["anna", "owner"]`. A group's name in a list allows the
@@ -149,6 +151,24 @@ member has that channel.
 
 Keryx answers only users in its configuration, and only in private chats. Its own replies start
 with `keryx: `.
+
+## Use Keryx from XMPP
+
+Create an account for Keryx on an XMPP server, and name it in `keryx.conf`:
+
+```
+xmpp { jid = "keryx@example.org", password-secret = "xmpp-password" }
+```
+
+Put its password in `secrets.conf` as `xmpp-password`. If DNS does not lead from the address to the
+server, add `host` and, if it is not 5222, `port`. Then open a chat with Keryx's account: the commands
+are the same as on Telegram, and so are native replies, if your client has them.
+
+- The server must offer TLS with a certificate Java trusts. For a server with a self-signed
+  certificate, start Keryx with `-Djavax.net.ssl.trustStore=<keystore with the certificate>`.
+- Keryx does not support OMEMO: turn encryption off in the chat with it.
+- Keryx reports a message as delivered when its own server has taken it. If the recipient's server
+  refuses it later, Keryx only logs that.
 
 ## Security
 

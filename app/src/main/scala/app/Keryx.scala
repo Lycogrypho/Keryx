@@ -8,22 +8,23 @@ import mcp.McpEndpoint
 import store.SqliteMessageStore
 import sttp.client4.DefaultSyncBackend
 import telegram.{TelegramAdapter, TelegramApi, TelegramInbound, TelegramPoller}
+import xmpp.{SmackLink, XmppAccount, XmppAdapter, XmppInbound, XmppLink}
 
 import scala.util.control.NonFatal
 
 /** The running relay: every module wired together (DN3, DN15). [[Keryx.start]] starts it and
  *  [[stop]] stops it in reverse order. */
 final class Keryx private (store: SqliteMessageStore, engine: Engine, engineThread: Thread, server: HttpServer,
-                           endpoint: McpEndpoint, poller: Option[(TelegramPoller, Thread)]):
+                           endpoint: McpEndpoint, poller: Option[(TelegramPoller, Thread)], xmpp: Option[XmppLink]):
 
   private var stopped = false
 
   /** The HTTP port bound. */
   def httpPort: Int = server.port
 
-  /** Stops the Telegram poller, the HTTP server, the engine, the MCP server and the store, in that
-   *  order, so nothing is accepted that cannot be stored. Deliveries under way are resumed at the
-   *  next start. Calling it again does nothing. */
+  /** Stops the Telegram poller, the HTTP server, the engine, the XMPP connection, the MCP server and
+   *  the store, in that order, so nothing is accepted that cannot be stored. Deliveries under way, and
+   *  messages that came in over XMPP meanwhile, are resumed at the next start. Calling it again does nothing. */
   def stop(): Unit = synchronized {
     if !stopped then
       stopped = true
@@ -35,6 +36,7 @@ final class Keryx private (store: SqliteMessageStore, engine: Engine, engineThre
       server.stop()
       engine.stop()
       engineThread.join(10_000)
+      xmpp.foreach(_.stop())
       endpoint.close()
       store.close()
   }
@@ -64,22 +66,24 @@ object Keryx:
    *  @param clock   the clock
    *  @param ids     the source of message IDs
    *  @param telegramAddress the Bot API's address
+   *  @param openXmpp        makes the XMPP connection for Keryx's account
    *  @return the running relay */
   def start(config: KeryxConfig, secrets: SecretStore, clock: Clock = SystemClock,
-            ids: IdGenerator = RandomIds(), telegramAddress: String = TelegramApi.Address): Keryx =
+            ids: IdGenerator = RandomIds(), telegramAddress: String = TelegramApi.Address,
+            openXmpp: XmppAccount => XmppLink = SmackLink(_)): Keryx =
+    def secret(name: String): String =
+      secrets.secret(name).getOrElse(throw IllegalArgumentException(s"the secrets file has no '$name'"))
     val undo = scala.collection.mutable.Stack.empty[() => Unit]
     try
       val tls   = openTls(config, secrets).fold(e => throw IllegalArgumentException(e), identity)
       val store = SqliteMessageStore.open(config.storePath)
       undo.push(() => store.close())
 
-      val telegram = config.telegram.map { t =>
-        val token = secrets.secret(t.botTokenSecret)
-          .getOrElse(throw IllegalArgumentException(s"the secrets file has no '${t.botTokenSecret}'"))
-        (t, TelegramApi(token, DefaultSyncBackend(), telegramAddress))
-      }
+      val telegram = config.telegram.map(t => (t, TelegramApi(secret(t.botTokenSecret), DefaultSyncBackend(), telegramAddress)))
+      val link     = config.xmpp.map(x => openXmpp(XmppAccount(x.address, secret(x.passwordSecret), x.host, x.port)))
       val adapters: Map[ChannelKind, ChannelAdapter] =
-        telegram.map((_, api) => ChannelKind.Telegram -> TelegramAdapter(api)).toMap
+        (telegram.map((_, api) => ChannelKind.Telegram -> TelegramAdapter(api)) ++
+          link.map(l => ChannelKind.Xmpp -> XmppAdapter(l))).toMap
 
       val es        = config.engine
       val breakers  = Breakers(es.breakerThreshold, es.breakerOpenFor)
@@ -110,10 +114,17 @@ object Keryx:
         val p       = TelegramPoller(offset => api.getUpdates(offset, PollSeconds), inbound.handle)
         (p, Thread.ofVirtual().name("keryx-telegram").start(() => p.run()))
       }
+      link.foreach { l =>
+        def reply(to: String, text: String): Unit = l.send(to, Render.fit(text, ChannelKind.Xmpp.textLimit)) match
+          case DeliveryOutcome.Sent(_) => ()
+          case other                   => log.log(System.Logger.Level.WARNING, s"xmpp reply not sent: $other")
+        undo.push(() => l.stop())
+        l.start(XmppInbound(config.directory.identify, relay, reply, ignored.ignored, clock).handle)
+      }
       val scheme = if tls.isDefined then "https" else "http"
       log.log(System.Logger.Level.INFO, s"keryx started: $scheme on ${config.http.host}:${server.port}" +
-        telegram.fold("")(_ => ", telegram polling"))
-      Keryx(store, engine, engineThread, server, endpoint, poller)
+        telegram.fold("")(_ => ", telegram polling") + link.fold("")(_ => ", xmpp connecting"))
+      Keryx(store, engine, engineThread, server, endpoint, poller, link)
     catch
       case NonFatal(e) =>
         while undo.nonEmpty do

@@ -18,6 +18,7 @@ ThisBuild / scalacOptions ++= Seq("-deprecation", "-feature", "-release", JdkFlo
 Global / excludeLintKeys += idePackagePrefix
 
 lazy val ScalaTestVersion = "3.2.20"
+lazy val SmackVersion     = "4.5.1"
 
 /** The settings every module shares: its package prefix and the test framework. */
 def module(id: String): Project =
@@ -71,8 +72,24 @@ lazy val telegram = module("telegram")
       "com.lihaoyi"                   %% "ujson" % "4.4.3"
     )
   )
+lazy val xmpp = module("xmpp")
+  .dependsOn(coreWithTests)
+  .settings(
+    // XMPP through Smack (DN14, F_0013). Its POMs list its own test libraries as compile dependencies,
+    // left out here, and JXMPP and MiniDNS as version ranges, pinned here. None had an advisory on
+    // osv.dev on 2026-12-29.
+    libraryDependencies ++= Seq("smack-java11", "smack-tcp", "smack-extensions").map { m =>
+      ("org.igniterealtime.smack" % m % SmackVersion).excludeAll(
+        ExclusionRule("org.junit.jupiter"), ExclusionRule("org.junit.platform"), ExclusionRule("org.mockito"),
+        ExclusionRule("org.assertj"), ExclusionRule("org.xmlunit"))
+    } ++ Seq(
+      "org.jxmpp"   % "jxmpp-core"   % "1.1.1",
+      "org.jxmpp"   % "jxmpp-jid"    % "1.1.1",
+      "org.minidns" % "minidns-core" % "2.0.0"
+    )
+  )
 lazy val app = module("app")
-  .dependsOn(coreWithTests, engine, store, http, mcp, telegram)
+  .dependsOn(coreWithTests, engine, store, http, mcp, telegram, xmpp)
   .settings(
     libraryDependencies ++= Seq(
       // The configuration file's HOCON reader (DN13, F_0005).
@@ -104,7 +121,7 @@ lazy val app = module("app")
 
 // A pure aggregate: `sbt test` covers every module, and nothing is published from here.
 lazy val root = (project in file("."))
-  .aggregate(core, engine, store, http, mcp, telegram, app)
+  .aggregate(core, engine, store, http, mcp, telegram, xmpp, app)
   .settings(
     name           := "keryx-root",
     publish / skip := true

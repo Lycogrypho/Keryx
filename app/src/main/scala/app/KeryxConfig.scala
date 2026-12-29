@@ -22,6 +22,13 @@ final case class HttpSettings(host: String, port: Int, tls: Option[TlsSettings] 
  *  @param allowBots      whether a configured user that is a bot is served (DN8) */
 final case class TelegramSettings(botTokenSecret: String, allowBots: Boolean = false)
 
+/** The XMPP channel's settings (DN14).
+ *  @param address        Keryx's own XMPP address
+ *  @param passwordSecret the name of the secret holding its password
+ *  @param host           the server's host name, if it is not the one DNS gives for the address
+ *  @param port           the server's port, used with `host` */
+final case class XmppSettings(address: String, passwordSecret: String, host: Option[String] = None, port: Int = 5222)
+
 /** Keryx's configuration, decoded and checked whole (DN13).
  *  @param directory   the users and groups
  *  @param access      who may write to whom
@@ -31,13 +38,16 @@ final case class TelegramSettings(botTokenSecret: String, allowBots: Boolean = f
  *  @param secretsFile the owner-only file of secrets
  *  @param telegram    the Telegram settings, if any user has a Telegram channel
  *  @param engine      the delivery engine's figures (DN7)
- *  @param limits      the abuse limits (DN8) */
+ *  @param limits      the abuse limits (DN8)
+ *  @param xmpp        the XMPP settings, if any user has an XMPP channel */
 final case class KeryxConfig(directory: StaticDirectory, access: AccessPolicy, tokens: Map[String, UserAlias],
                              http: HttpSettings, storePath: Path, secretsFile: Path,
-                             telegram: Option[TelegramSettings], engine: EngineSettings, limits: LimitSettings):
+                             telegram: Option[TelegramSettings], engine: EngineSettings, limits: LimitSettings,
+                             xmpp: Option[XmppSettings] = None):
 
   /** The names of the secrets the secrets file must hold. */
-  def requiredSecrets: Seq[String] = telegram.map(_.botTokenSecret).toSeq ++ http.tls.map(_.passwordSecret)
+  def requiredSecrets: Seq[String] =
+    telegram.map(_.botTokenSecret).toSeq ++ xmpp.map(_.passwordSecret) ++ http.tls.map(_.passwordSecret)
 
   /** What `--check-config` prints of a valid configuration: the number of users, the groups with
    *  their members, then the effective access matrix. */

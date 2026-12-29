@@ -1,6 +1,6 @@
 @startuml
 ' Keryx: modules and their main types. A module sees only the modules its arrows reach;
-' channel modules (http, mcp, telegram) see only core, and app wires everything.
+' channel modules (http, mcp, telegram, xmpp) see only core, and app wires everything.
 
 skinparam packageStyle rectangle
 skinparam classAttributeIconSize 0
@@ -19,6 +19,7 @@ package "core (no dependency)" as core {
     class StaticDirectory
     class AccessPolicy
     enum ChatCommand
+    class ChatHandler
     class "User / Group / ChannelIdentity / Envelope" as Model
 }
 
@@ -57,6 +58,14 @@ package "telegram (sttp client)" as telegram {
     class TelegramPoller
 }
 
+package "xmpp (Smack)" as xmpp {
+    interface XmppLink
+    class SmackLink
+    class XmppAdapter
+    class XmppInbound
+    object XmppAddress
+}
+
 package "app (Typesafe Config, SLF4J to JUL)" as app {
     object Main
     object Keryx
@@ -74,6 +83,7 @@ SqliteMessageStore ..|> MessageStore
 EngineRelay ..|> Relay
 GuardedRelay ..|> Relay
 TelegramAdapter ..|> ChannelAdapter
+XmppAdapter ..|> ChannelAdapter
 FileSecretStore ..|> SecretStore
 SystemClock ..|> Clock
 RandomIds ..|> IdGenerator
@@ -103,8 +113,14 @@ TelegramAdapter --> TelegramApi
 ' The poller takes functions; app passes these two.
 TelegramPoller ..> TelegramApi : fetch = getUpdates
 TelegramPoller ..> TelegramInbound : handle
-TelegramInbound --> ChatCommand
-TelegramInbound --> Relay
+TelegramInbound --> ChatHandler
+XmppInbound --> ChatHandler
+ChatHandler --> ChatCommand
+ChatHandler --> Relay
+SmackLink ..|> XmppLink
+XmppAdapter --> XmppLink
+XmppLink ..> XmppInbound : onMessage
+ConfigLoader --> XmppAddress
 Main --> ConfigLoader
 Main --> Keryx : start / stop
 ConfigLoader --> KeryxConfig
@@ -114,5 +130,6 @@ Keryx --> GuardedRelay
 Keryx --> HttpServer
 Keryx --> McpEndpoint
 Keryx --> TelegramPoller
+Keryx --> XmppLink
 
 @enduml

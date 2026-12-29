@@ -5,6 +5,7 @@ import core.SecretStore
 import engine.{EngineSettings, LimitSettings}
 import http.TokenAuth
 import org.scalatest.flatspec.AnyFlatSpec
+import testkit.Eventually
 
 import java.nio.file.Files
 import scala.concurrent.duration.*
@@ -33,10 +34,7 @@ class KeryxOutageTest extends AnyFlatSpec:
       .copy(http = HttpSettings("127.0.0.1", 0), engine = impatient, limits = LimitSettings(ipPerMinute = 1_000_000))
 
   /** Waits long enough for refused connections, which take seconds on Windows. */
-  private def eventually(condition: => Boolean): Unit =
-    val deadline = System.nanoTime() + 30.seconds.toNanos
-    while !condition && System.nanoTime() < deadline do Thread.sleep(20)
-    assert(condition)
+  private def eventually(condition: => Boolean): Unit = assert(Eventually.eventually()(condition))
 
   "Keryx" should "defer a message while Telegram is unreachable, then deliver it once and tell the sender both" in {
     val telegram = FakeBotApi()

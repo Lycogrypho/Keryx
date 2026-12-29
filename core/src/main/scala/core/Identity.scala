@@ -33,14 +33,17 @@ enum ChannelMode:
   /** The client polls a mailbox: MCP, the web API, the web UI. */
   case Pull
 
-/** A kind of channel Keryx can relay over. The MVP has Telegram and MCP (DN19); the other channels
- *  are added by their own entries.
+/** A kind of channel Keryx can relay over. The other channels of DN3 are added by their own
+ *  entries.
  *  @param name      the name used in configuration and in `via <channel>`
  *  @param mode      push or pull
  *  @param textLimit the longest text the channel carries, in characters, if it has a limit */
 enum ChannelKind(val name: String, val mode: ChannelMode, val textLimit: Option[Int]):
   /** The Telegram Bot API: 4096 characters per message. */
   case Telegram extends ChannelKind("telegram", ChannelMode.Push, Some(4096))
+  /** XMPP. The protocol sets no limit, but servers do, often 64 KiB for a whole message: 8000
+   *  characters stay below it even when every one is escaped. */
+  case Xmpp extends ChannelKind("xmpp", ChannelMode.Push, Some(8000))
   /** An MCP client, through its mailbox. */
   case Mcp extends ChannelKind("mcp", ChannelMode.Pull, None)
 

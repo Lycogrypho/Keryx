@@ -5,6 +5,7 @@ import com.typesafe.config.{Config, ConfigFactory, ConfigObject, ConfigParseOpti
 import core.*
 import engine.{EngineSettings, LimitSettings}
 import http.HttpServer
+import xmpp.XmppAddress
 
 import java.nio.file.Path
 import scala.concurrent.duration.*
@@ -18,7 +19,7 @@ object ConfigLoader:
   private type Checked[A] = Either[List[String], A]
 
   private val TopKeys      = Set("secrets-file", "store", "http", "telegram", "access", "engine", "limits", "users",
-                                 "groups")
+                                 "groups", "xmpp")
   private val UserKeys     = Set("channels", "token-sha256", "may-write", "intermediate-feedback", "public-key")
   private val EngineKeys   = Set("attempts-per-channel", "backoff", "max-backoff", "breaker-threshold", "breaker-open-for",
                                  "retry-interval", "retry-ttl", "mailbox-max-items", "mailbox-max-bytes", "workers",
@@ -28,7 +29,8 @@ object ConfigLoader:
                                  "ignored-log-per-minute", "max-group-members")
   private val SectionKeys  = Map("store" -> Set("path"), "http" -> Set("host", "port", "tls", "allow-plaintext"),
                                  "http.tls" -> Set("keystore", "password-secret"),
-                                 "telegram" -> Set("bot-token-secret", "allow-bots"), "access" -> Set("default"),
+                                 "telegram" -> Set("bot-token-secret", "allow-bots"),
+                                 "xmpp" -> Set("jid", "password-secret", "host", "port"), "access" -> Set("default"),
                                  "engine" -> EngineKeys, "limits" -> LimitKeys)
   private val TokenShape   = "[0-9a-f]{64}".r
   private val TelegramChat = "-?[0-9]+".r
@@ -101,6 +103,7 @@ object ConfigLoader:
       read(k, "telegram.allow-bots", "keryx")(_.getBoolean(_))
         .map(allow => secret.map(TelegramSettings(_, allow.getOrElse(false))))
     }
+    val xmpp    = xmppSettings(k)
     val default = read(k, "access.default", "keryx")(_.getStringList(_).asScala.toList).flatMap {
       case None          => Left(List("keryx.access.default is missing: write [\"*\"] to let everyone write to everyone, or [] for nobody"))
       case Some(entries) => all(entries.map(e => AccessEntry.parse(e).left.map(m => List(s"keryx.access.default: $m"))))
@@ -109,17 +112,17 @@ object ConfigLoader:
     val groups = rawGroups(k)
     val engine = engineSettings(k)
     val limits = limitSettings(k)
-    val joined = for us <- users; gs <- groups; d <- default; tg <- telegram; l <- limits
-      yield crossCheck(us, gs, d, tg, l.maxGroupMembers)
+    val joined = for us <- users; gs <- groups; d <- default; tg <- telegram; x <- xmpp; l <- limits
+      yield crossCheck(us, gs, d, tg, x, l.maxGroupMembers)
     val errors = unknown ++
-      List(http, storePath, secretsFile, telegram, default, users, groups, engine, limits).flatMap(errorsOf) ++
+      List(http, storePath, secretsFile, telegram, xmpp, default, users, groups, engine, limits).flatMap(errorsOf) ++
       joined.toOption.toList.flatMap(errorsOf)
     if errors.nonEmpty then Left(errors)
     else
       for
         (directory, access, tokens) <- joined.flatten
-        h <- http; sp <- storePath; sf <- secretsFile; tg <- telegram; e <- engine; l <- limits
-      yield KeryxConfig(directory, access, tokens, h, sp, sf, tg, e, l)
+        h <- http; sp <- storePath; sf <- secretsFile; tg <- telegram; x <- xmpp; e <- engine; l <- limits
+      yield KeryxConfig(directory, access, tokens, h, sp, sf, tg, e, l, x)
 
   /** An optional count in a section: at least 1. */
   private def count(k: Config, section: String, key: String, default: Int): Checked[Int] =
@@ -222,6 +225,22 @@ object ConfigLoader:
                       .toRight(List("keryx.http.tls needs keystore and password-secret"))
       yield Some(TlsSettings(base.resolve(both._1), both._2))
 
+  private def xmppSettings(k: Config): Checked[Option[XmppSettings]] =
+    if !k.hasPath("xmpp") then Right(None)
+    else
+      for
+        jid     <- read(k, "xmpp.jid", "keryx")(_.getString(_))
+        secret  <- read(k, "xmpp.password-secret", "keryx")(_.getString(_))
+        both    <- jid.zip(secret).filter((_, s) => s.trim.nonEmpty)
+                     .toRight(List("keryx.xmpp needs jid and password-secret"))
+        address <- XmppAddress.parse(both._1).left.map(m => List(s"keryx.xmpp.jid: $m"))
+        host    <- read(k, "xmpp.host", "keryx")(_.getString(_))
+        port    <- read(k, "xmpp.port", "keryx")(_.getInt(_))
+        p        = port.getOrElse(5222)
+        _       <- Either.cond(p >= 1 && p <= 65535, (), List(s"keryx.xmpp.port must be between 1 and 65535, not $p"))
+        _       <- Either.cond(port.isEmpty || host.isDefined, (), List("keryx.xmpp.port needs keryx.xmpp.host"))
+      yield Some(XmppSettings(address, both._2, host, p))
+
   private def rawUsers(k: Config): Checked[List[RawUser]] =
     Try(k.getObject("users")).toOption match
       case None                      => Left(List("keryx.users lists no user"))
@@ -290,12 +309,15 @@ object ConfigLoader:
         Left(List(s"$where: unknown channel '$kindText' in '$spec'; known: ${ChannelKind.values.map(_.name).mkString(", ")}"))
       case (Some(ChannelKind.Mcp), None) => Right(ChannelIdentity(ChannelKind.Mcp, alias))
       case (Some(ChannelKind.Mcp), Some(_)) => Left(List(s"$where: an mcp channel takes no address, write 'mcp'"))
+      case (Some(ChannelKind.Xmpp), a) =>
+        XmppAddress.parse(a.getOrElse("")).map(ChannelIdentity(ChannelKind.Xmpp, _))
+          .left.map(m => List(s"$where: an xmpp channel needs an address, as 'xmpp:alice@example.org': $m"))
       case (Some(ChannelKind.Telegram), Some(a)) if TelegramChat.matches(a) => Right(ChannelIdentity(ChannelKind.Telegram, a))
       case (Some(ChannelKind.Telegram), _) =>
         Left(List(s"$where: a telegram channel needs the numeric chat ID, as 'telegram:123456789'"))
 
   private def crossCheck(users: List[RawUser], groups: List[Group], default: List[AccessEntry],
-                         telegram: Option[TelegramSettings], maxMembers: Int)
+                         telegram: Option[TelegramSettings], xmpp: Option[XmppSettings], maxMembers: Int)
       : Checked[(StaticDirectory, AccessPolicy, Map[String, UserAlias])] =
     def owners(as: List[UserAlias]): String = as.map(_.value).sorted.mkString(", ")
     val known = users.map(_.alias).toSet
@@ -313,8 +335,10 @@ object ConfigLoader:
       .collect { case (_, as) if as.size > 1 => s"the same token-sha256 is given to several users: ${owners(as)}" }.sorted
     val noTelegram = Option.when(telegram.isEmpty && users.exists(_.channels.exists(_.kind == ChannelKind.Telegram)))(
       "users have telegram channels but there is no keryx.telegram section with bot-token-secret").toList
+    val noXmpp = Option.when(xmpp.isEmpty && users.exists(_.channels.exists(_.kind == ChannelKind.Xmpp)))(
+      "users have xmpp channels but there is no keryx.xmpp section with jid and password-secret").toList
     val access = AccessPolicy.build(users.map(_.alias), users.flatMap(u => u.mayWrite.map(u.alias -> _)).toMap, default,
                                     groups)
-    val errors = sharedNames ++ badGroups ++ sharedIdentities ++ sharedTokens ++ noTelegram ++ errorsOf(access)
+    val errors = sharedNames ++ badGroups ++ sharedIdentities ++ sharedTokens ++ noTelegram ++ noXmpp ++ errorsOf(access)
     if errors.nonEmpty then Left(errors)
     else access.map(a => (StaticDirectory(users.map(_.toUser), groups), a, users.flatMap(u => u.token.map(_ -> u.alias)).toMap))

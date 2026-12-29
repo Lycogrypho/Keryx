@@ -218,6 +218,30 @@ class ConfigLoaderTest extends AnyFlatSpec:
     assert(es.exists(e => e.contains("team") && e.contains("max-group-members")), es)
   }
 
+  "the xmpp section" should "give Keryx's account, and users' addresses in lower case" in {
+    val c = loaded(
+      """keryx {
+        |  access.default = ["*"]
+        |  xmpp { jid = "Keryx@Example.org", password-secret = "xmpp-password", host = "chat.example.org", port = 5223 }
+        |  users { owner { channels = ["xmpp:Owner@Example.org"] } }
+        |}""".stripMargin)
+    assert(c.xmpp.contains(XmppSettings("keryx@example.org", "xmpp-password", Some("chat.example.org"), 5223)))
+    assert(c.requiredSecrets == Seq("xmpp-password"))
+    assert(c.directory.identify(ChannelIdentity(ChannelKind.Xmpp, "owner@example.org")).contains(alias("owner")))
+  }
+
+  it should "be refused when incomplete or wrong, and be needed by users with xmpp channels" in {
+    def withXmpp(section: String): List[String] =
+      errors(s"""keryx { access.default = ["*"], $section
+        users { owner { channels = ["xmpp:owner@example.org"] } } }""")
+    assert(withXmpp("").exists(_.contains("no keryx.xmpp section")))
+    assert(withXmpp("""xmpp { jid = "keryx@example.org" }""").exists(_.contains("needs jid and password-secret")))
+    assert(withXmpp("""xmpp { jid = "example.org", password-secret = "x" }""").exists(_.contains("keryx.xmpp.jid")))
+    assert(withXmpp("""xmpp { jid = "k@example.org", password-secret = "x", port = 5223 }""")
+      .exists(_.contains("needs keryx.xmpp.host")))
+    assert(errors(withUser("""owner { channels = ["xmpp"] }""")).exists(_.contains("xmpp:alice@example.org")))
+  }
+
   "loading" should "refuse Telegram channels without a telegram section" in {
     assert(errors(withUser("""owner { channels = ["telegram:1"] }""")).exists(_.contains("telegram")))
   }
