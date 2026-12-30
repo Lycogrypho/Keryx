@@ -60,6 +60,20 @@ class SqliteMessageStoreTest extends AnyFlatSpec with BeforeAndAfter:
     }
   }
 
+  it should "refuse a database of a newer Keryx, naming both versions and changing nothing (F_0050)" in {
+    def raw[A](f: java.sql.Statement => A): A =
+      val conn = org.sqlite.JDBC.createConnection(s"jdbc:sqlite:$dbFile", java.util.Properties())
+      try f(conn.createStatement()) finally conn.close()
+    withStore(_.accept(envelope(1), agent))
+    raw(_.executeUpdate("INSERT INTO schema_version VALUES (99)"))
+    val refused = intercept[IllegalStateException](withStore(_ => ()))
+    assert(refused.getMessage.contains("version 99") && refused.getMessage.contains("up to 4"), refused.getMessage)
+    assert(raw { st =>
+      val rs = st.executeQuery("SELECT COUNT(*), MAX(version) FROM schema_version")
+      (rs.getInt(1), rs.getInt(2))
+    } == (5, 99))
+  }
+
   it should "turn on write-ahead logging" in {
     withStore(s => assert(s.journalMode.equalsIgnoreCase("wal")))
   }

@@ -31,11 +31,16 @@ private[store] object Migrations:
       }
     }
 
-  /** Applies every migration after the database's version, in order.
+  /** Applies every migration after the database's version, in order. A database of a newer Keryx is
+   *  refused as it is: its rows may hold values this one cannot read (F_0050).
    *  @param conn a connection in auto-commit mode
    *  @return the version reached */
   def apply(conn: Connection): Int =
-    val from = version(conn)
+    val from  = version(conn)
+    val known = Iterator.from(1).takeWhile(migration(_).isDefined).size
+    if from > known then
+      throw IllegalStateException(s"the database is at version $from, but this Keryx knows versions up to $known: " +
+        "start the newer Keryx, or restore a copy of the database made before the update")
     Iterator.from(from + 1).map(n => n -> migration(n)).takeWhile(_._2.isDefined).foreach { (n, sql) =>
       conn.setAutoCommit(false)
       try
