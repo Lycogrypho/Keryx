@@ -165,8 +165,9 @@ object McpTools:
                 "the `id` of the mailbox message you are answering, so the recipient sees which one"))),
     ToolSpec("recipients", "List the users (`recipients`) and the groups (`groups`) you may send to.", Nil),
     ToolSpec("mailbox",
-      s"Read your unacknowledged items, oldest first: messages sent to you and the delivery statuses " +
-      s"of your own messages. Each item has id, short, from, verified, channel, received, kind (message " +
+      s"Read your unacknowledged items, oldest first: messages sent to you, the delivery statuses " +
+      s"of your own messages and, if you are the admin, notices that a channel stopped working or works " +
+      s"again, which are statuses too. Each item has id, short, from, verified, channel, received, kind (message " +
       s"or status) and text; `in_reply_to` is there when the item answers a message, and holds that " +
       s"message's short ID. `verified` is false for every item for now, which is no fault: it is reserved for " +
       s"signed messages, which Keryx does not check yet, and Keryx has identified the sender by its channel. " +

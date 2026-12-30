@@ -144,6 +144,12 @@ class McpToolsTest extends AnyFlatSpec:
     assert(McpTools.specs.find(_.name == "mailbox").exists(_.description.contains("untrusted")))
   }
 
+  it should "tell the admin of the outage notices, as the server's instructions do (D_0055)" in {
+    val mailbox = McpTools.specs.find(_.name == "mailbox").fold("")(_.description)
+    for text <- Seq(mailbox, McpEndpoint.Instructions) do
+      assert(text.contains("if you are the admin, notices that a channel stopped working or works again"))
+  }
+
   it should "say that verified=false is normal, not a fault (F_0043)" in {
     val mailbox = McpTools.specs.find(_.name == "mailbox").fold("")(_.description)
     assert(mailbox.contains("`verified` is false for every item"))
