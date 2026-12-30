@@ -92,19 +92,28 @@ class LimitsTest extends AnyFlatSpec:
     val clock  = ManualClock()
     val filter = DuplicateFilter(10.minutes, clock)
     val (a, b, c) = (alias("a"), alias("b"), alias("c"))
-    filter.record(a, b, "ping")
-    assert(filter.isDuplicate(a, b, "ping"))
-    assert(!filter.isDuplicate(a, b, "pong"))
-    assert(!filter.isDuplicate(a, c, "ping"))
-    assert(!filter.isDuplicate(b, a, "ping"))
-    clock.advance(10.minutes)
-    assert(!filter.isDuplicate(a, b, "ping"))
+    assert(filter.claim(a, b, "ping"))
+    clock.advance(9.minutes)
+    assert(!filter.claim(a, b, "ping"))
+    assert(filter.claim(a, b, "pong"))
+    assert(filter.claim(a, c, "ping"))
+    assert(filter.claim(b, a, "ping"))
+    clock.advance(1.minute)
+    assert(filter.claim(a, b, "ping"), "a refused duplicate must not extend the window")
+  }
+
+  it should "forget a body whose claim is given back (F_0051)" in {
+    val filter = DuplicateFilter(10.minutes, ManualClock())
+    val (a, b) = (alias("a"), alias("b"))
+    assert(filter.claim(a, b, "ping"))
+    filter.release(a, b, "ping")
+    assert(filter.claim(a, b, "ping"))
   }
 
   it should "recognise nothing when its window is zero" in {
     val filter = DuplicateFilter(Duration.Zero, ManualClock())
-    filter.record(alias("a"), alias("b"), "ping")
-    assert(!filter.isDuplicate(alias("a"), alias("b"), "ping"))
+    assert(filter.claim(alias("a"), alias("b"), "ping"))
+    assert(filter.claim(alias("a"), alias("b"), "ping"))
   }
 
   "the ignored-request log" should "log up to its limit, then count the rest in its next line" in {

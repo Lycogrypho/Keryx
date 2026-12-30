@@ -34,7 +34,7 @@ final class GuardedRelay(inner: Relay, settings: LimitSettings, clock: Clock) ex
       else
         addressed match
           case Some(r) if !perPair.tryAcquire((sender, r)) => Left(s"too many messages to ${r.value}, try again later")
-          case Some(r) if duplicates.isDuplicate(sender, r, content) =>
+          case Some(r) if !duplicates.claim(sender, r, content) =>
             Left(s"duplicate of a message sent to ${r.value} in the last ${settings.duplicateWindow}")
           case _ => Right(())
     checked match
@@ -42,9 +42,12 @@ final class GuardedRelay(inner: Relay, settings: LimitSettings, clock: Clock) ex
         log.log(System.Logger.Level.INFO, s"refused a message from ${sender.value}: $reason")
         Left(reason)
       case Right(()) =>
-        val sent = inner.send(sender, origin, to, via, text, inReplyTo)
-        for r <- addressed if sent.isRight do duplicates.record(sender, r, content)
-        sent
+        var taken = false
+        try
+          val sent = inner.send(sender, origin, to, via, text, inReplyTo)
+          taken = sent.isRight
+          sent
+        finally if !taken then addressed.foreach(duplicates.release(sender, _, content))
 
   def original(reader: UserAlias, channel: ChannelKind, ref: String): Option[Original] =
     inner.original(reader, channel, ref)

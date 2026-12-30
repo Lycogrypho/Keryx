@@ -21,9 +21,14 @@ class GuardedRelayTest extends AnyFlatSpec:
   private final class Inner extends Relay:
     val sent = mutable.Buffer.empty[(UserAlias, String, String)]
     var refusing = false
+    /** Runs once, while the next message is being accepted. */
+    var meanwhile: () => Unit = () => ()
     private val ids = CountingIds()
     def send(sender: UserAlias, origin: ChannelKind, to: String, via: Option[ChannelKind],
              text: String, inReplyTo: Option[MessageId] = None): Either[String, MessageId] =
+      val now = meanwhile
+      meanwhile = () => ()
+      now()
       if refusing then Left("the recipient has no telegram channel")
       else if (recipients(sender) ++ groups(sender)).exists(_.value == to) then
         sent += ((sender, to, text))
@@ -98,6 +103,22 @@ class GuardedRelayTest extends AnyFlatSpec:
     clock.advance(10.minutes)
     assert(send(relay, "owner", "ping").isRight)
     assert(inner.sent.size == 3)
+  }
+
+  it should "drop an identical message that comes while the first is being accepted (F_0051)" in {
+    val (relay, inner, _) = guarded()
+    var second: Either[String, MessageId] = Right(CountingIds.id(99))
+    inner.meanwhile = () => second = send(relay, "owner", "ping")
+    assert(send(relay, "owner", "ping").isRight)
+    assert(second.left.exists(_.contains("duplicate")))
+    assert(inner.sent.size == 1)
+  }
+
+  it should "not count as relayed a message whose acceptance failed (F_0051)" in {
+    val (relay, inner, _) = guarded()
+    inner.meanwhile = () => throw IllegalStateException("the store failed, as the test asked")
+    intercept[IllegalStateException](send(relay, "owner", "ping"))
+    assert(send(relay, "owner", "ping").isRight)
   }
 
   it should "take the same answer to two messages as two messages" in {

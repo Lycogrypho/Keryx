@@ -107,22 +107,29 @@ final class DuplicateFilter(window: FiniteDuration, clock: Clock):
     hashes.filterInPlace((_, at) => now.isBefore(at + window))
     hashes
 
-  /** Whether a body was relayed between the pair within the window.
+  /** Claims a body as relayed between the pair, unless it is one within the window already. Asking and
+   *  recording are one step, so of two identical messages at once only one passes (F_0051).
    *  @param sender    the sender
    *  @param recipient the recipient
-   *  @param body      the message */
-  def isDuplicate(sender: UserAlias, recipient: UserAlias, body: String): Boolean = synchronized {
-    window.length > 0 && fresh((sender, recipient), clock.now()).contains(digest(body))
+   *  @param body      the message
+   *  @return `false` for a duplicate */
+  def claim(sender: UserAlias, recipient: UserAlias, body: String): Boolean = synchronized {
+    window.length <= 0 || {
+      val now    = clock.now()
+      val hashes = fresh((sender, recipient), now)
+      val hash   = digest(body)
+      val isNew  = !hashes.contains(hash)
+      if isNew then hashes(hash) = now
+      isNew
+    }
   }
 
-  /** Records a body as relayed.
+  /** Gives back a claim whose message was not relayed after all.
    *  @param sender    the sender
    *  @param recipient the recipient
    *  @param body      the message */
-  def record(sender: UserAlias, recipient: UserAlias, body: String): Unit = synchronized {
-    if window.length > 0 then
-      val now = clock.now()
-      fresh((sender, recipient), now)(digest(body)) = now
+  def release(sender: UserAlias, recipient: UserAlias, body: String): Unit = synchronized {
+    seen.get((sender, recipient)).foreach(_.remove(digest(body)))
   }
 
 /** The log of ignored requests (strangers, `is_bot` senders): at most `perMinute` lines a minute,
