@@ -197,6 +197,22 @@ class EngineTest extends AnyFlatSpec:
     finally r.stop()
   }
 
+  it should "leave a deferred delivery that cannot be read alone until the retry interval has passed (F_0057)" in {
+    val memory = MemoryStore()
+    val reads  = AtomicInteger(0)
+    val r      = Running(FaultyStore(memory, (method, _) => method == "delivery" && reads.incrementAndGet() > 0))
+    memory.update(accepted(memory, 100), DeliveryState.Deferred(r.clock.now()))
+    r.start()
+    try
+      eventually(reads.get >= 2) // the handling, then the attempt to defer it
+      Thread.sleep(400)          // twenty ticks
+      assert(reads.get <= 4, "at most one more try, if a tick met the first one ending")
+      val before = reads.get
+      r.clock.advance(r.settings.retryInterval)
+      eventually(reads.get > before)
+    finally r.stop()
+  }
+
   it should "queue a delivery once, however often it is submitted" in {
     val store = MemoryStore()
     val r = Running(store)

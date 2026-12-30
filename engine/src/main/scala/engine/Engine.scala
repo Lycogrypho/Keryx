@@ -65,7 +65,8 @@ final class Engine(deliverer: Deliverer, store: MessageStore, clock: Clock, sett
   private def schedule(): Unit =
     while true do
       Thread.sleep(settings.tick.toMillis)
-      guarded("scheduler")(store.due(clock.now()).foreach(enqueue))
+      // One set aside may still be due in the store: it waits for its own time below (F_0057).
+      guarded("scheduler")(store.due(clock.now()).foreach(id => if !unrecorded.containsKey(id) then enqueue(id)))
       for (id, at) <- unrecorded.asScala.toSeq if !clock.now().isBefore(at) do
         unrecorded.remove(id)
         enqueue(id)
