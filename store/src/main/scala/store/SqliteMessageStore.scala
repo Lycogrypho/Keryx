@@ -151,11 +151,18 @@ final class SqliteMessageStore private (conn: Connection) extends MessageStore, 
   def deliveriesOf(id: MessageId): Seq[DeliveryRecord] =
     deliveries("WHERE d.message_id = ? ORDER BY d.id")(_.setString(1, id.value))
 
-  def pending(): Seq[DeliveryRecord] =
-    deliveries("WHERE d.state IN ('accepted', 'attempting', 'deferred') ORDER BY d.id")(_ => ())
+  /** The IDs alone, so a row that cannot be read stops only its own delivery (F_0052). */
+  private def ids(where: String)(bind: PreparedStatement => Unit): List[DeliveryId] = locked {
+    prepared(s"SELECT id FROM delivery $where") { st =>
+      bind(st)
+      rows(st)(rs => DeliveryId(rs.getLong(1)))
+    }
+  }
 
-  def due(now: Timestamp): Seq[DeliveryRecord] =
-    deliveries("WHERE d.state = 'deferred' AND d.next_attempt <= ? ORDER BY d.next_attempt, d.id")(_.setLong(1, now.epochMilli))
+  def unfinished(): Seq[DeliveryId] = ids("WHERE state IN ('accepted', 'attempting') ORDER BY id")(_ => ())
+
+  def due(now: Timestamp): Seq[DeliveryId] =
+    ids("WHERE state = 'deferred' AND next_attempt <= ? ORDER BY next_attempt, id")(_.setLong(1, now.epochMilli))
 
   def mailbox(owner: UserAlias, max: Int): Seq[MailboxItem] = locked {
     prepared("""SELECT m.id, m.sender, m.origin, m.created, m.kind, m.body, m.in_reply_to

@@ -134,7 +134,7 @@ class SqliteMessageStoreTest extends AnyFlatSpec with BeforeAndAfter:
     }
   }
 
-  "pending" should "list every non-final delivery, and due only the deferred ones whose time has come" in {
+  "unfinished" should "list the accepted and attempting deliveries, and due the deferred ones whose time has come" in {
     withStore { s =>
       val accepted   = s.accept(envelope(20), agent)
       val attempting = s.accept(envelope(21), agent)
@@ -145,9 +145,22 @@ class SqliteMessageStoreTest extends AnyFlatSpec with BeforeAndAfter:
       s.update(early, DeliveryState.Deferred(at(500)))
       s.update(late, DeliveryState.Deferred(at(1500)))
       s.update(done, DeliveryState.Delivered(ChannelKind.Telegram))
-      assert(s.pending().map(_.id).toSet == Set(accepted, attempting, early, late))
-      assert(s.due(at(1000)).map(_.id) == Seq(early))
-      assert(s.due(at(1500)).map(_.id).toSet == Set(early, late))
+      assert(s.unfinished() == Seq(accepted, attempting))
+      assert(s.due(at(1000)) == Seq(early))
+      assert(s.due(at(1500)) == Seq(early, late))
+    }
+  }
+
+  "a delivery that cannot be read" should "not hide the others that are due (F_0052)" in {
+    withStore { s =>
+      val bad  = s.accept(envelope(25), agent, DeliveryState.Deferred(at(500)))
+      val good = s.accept(envelope(26), agent, DeliveryState.Deferred(at(600)))
+      val conn = org.sqlite.JDBC.createConnection(s"jdbc:sqlite:$dbFile", java.util.Properties())
+      try conn.createStatement().executeUpdate(s"UPDATE message SET origin = 'pigeon' WHERE id = '${id(25).value}'")
+      finally conn.close()
+      assert(s.due(at(1000)) == Seq(bad, good))
+      intercept[IllegalStateException](s.delivery(bad))
+      assert(s.delivery(good).isDefined)
     }
   }
 

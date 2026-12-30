@@ -58,13 +58,14 @@ trait MessageStore:
    *  @return the records, none for an unknown message */
   def deliveriesOf(id: MessageId): Seq[DeliveryRecord]
 
-  /** Every delivery that is not final, for the engine to resume at start (DN7). */
-  def pending(): Seq[DeliveryRecord]
+  /** The deliveries neither final nor deferred, oldest first, for the engine to resume at start (DN7). The
+   *  deferred ones come from [[due]]. */
+  def unfinished(): Seq[DeliveryId]
 
   /** The deferred deliveries whose next round has come.
    *  @param now the current time
    *  @return the deliveries, earliest first */
-  def due(now: Timestamp): Seq[DeliveryRecord]
+  def due(now: Timestamp): Seq[DeliveryId]
 
   /** The unacknowledged items of a mailbox, oldest first.
    *  @param owner the mailbox's user

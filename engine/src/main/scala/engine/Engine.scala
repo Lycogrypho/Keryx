@@ -40,7 +40,7 @@ final class Engine(deliverer: Deliverer, store: MessageStore, clock: Clock, sett
   /** Runs the workers and the scheduler until [[stop]] is called. Blocks. */
   def run(): Unit =
     supervised {
-      fork(guarded("resume")(store.pending().filterNot(_.state.isInstanceOf[DeliveryState.Deferred]).foreach(r => enqueue(r.id))))
+      fork(guarded("resume")(store.unfinished().foreach(enqueue)))
       for _ <- 1 to settings.workers do fork(work())
       fork(schedule())
       stopped.await()
@@ -65,7 +65,7 @@ final class Engine(deliverer: Deliverer, store: MessageStore, clock: Clock, sett
   private def schedule(): Unit =
     while true do
       Thread.sleep(settings.tick.toMillis)
-      guarded("scheduler")(store.due(clock.now()).foreach(r => enqueue(r.id)))
+      guarded("scheduler")(store.due(clock.now()).foreach(enqueue))
       for (id, at) <- unrecorded.asScala.toSeq if !clock.now().isBefore(at) do
         unrecorded.remove(id)
         enqueue(id)

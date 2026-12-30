@@ -91,11 +91,12 @@ final class MemoryStore extends MessageStore:
 
   def delivery(id: DeliveryId): Option[DeliveryRecord] = synchronized(rows.get(id).map(record))
 
-  def pending(): Seq[DeliveryRecord] = synchronized(rows.values.filterNot(_.state.isFinal).map(record).toSeq)
+  def unfinished(): Seq[DeliveryId] = synchronized {
+    rows.values.filterNot(r => r.state.isFinal || r.state.isInstanceOf[DeliveryState.Deferred]).map(_.id).toSeq
+  }
 
-  def due(now: Timestamp): Seq[DeliveryRecord] = synchronized {
-    rows.values.collect { case r @ Row(_, _, _, DeliveryState.Deferred(t), _, _, _) if !now.isBefore(t) => r }
-      .map(record).toSeq
+  def due(now: Timestamp): Seq[DeliveryId] = synchronized {
+    rows.values.collect { case Row(id, _, _, DeliveryState.Deferred(t), _, _, _) if !now.isBefore(t) => id }.toSeq
   }
 
   private def stored(owner: UserAlias): Seq[Row] =

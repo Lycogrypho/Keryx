@@ -41,7 +41,8 @@ class OutageNoticesTest extends AnyFlatSpec:
                                               MessageKind.Message, Body.text("hello"), None, clock.now()), phone.alias))
 
     /** What the scheduler does at a tick, for the notices only. */
-    def tick(): Unit = store.due(clock.now()).filter(_.recipient == admin.alias).foreach(r => deliverer.process(r.id))
+    def tick(): Unit =
+      store.due(clock.now()).filter(store.delivery(_).exists(_.recipient == admin.alias)).foreach(deliverer.process)
 
     /** Every notice made, delivered or not. */
     def made: Seq[DeliveryRecord] = store.all.filter(_.recipient == admin.alias)
