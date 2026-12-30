@@ -244,6 +244,19 @@ class SqliteMessageStoreTest extends AnyFlatSpec with BeforeAndAfter:
     }
   }
 
+  "a message to several recipients" should "be stored for all of them, or for none (F_0058)" in {
+    withStore { s =>
+      assert(s.acceptAll(envelope(63), Seq(agent, owner)).flatMap(s.delivery).map(_.recipient) == Seq(agent, owner))
+      val conn = org.sqlite.JDBC.createConnection(s"jdbc:sqlite:$dbFile", java.util.Properties())
+      try conn.createStatement().executeUpdate("CREATE TRIGGER refuse BEFORE INSERT ON delivery WHEN NEW.recipient = 'owner' " +
+        "BEGIN SELECT RAISE(ABORT, 'refused, as the test asked'); END")
+      finally conn.close()
+      intercept[java.sql.SQLException](s.acceptAll(envelope(64), Seq(agent, owner)))
+      assert(s.deliveriesOf(id(64)).isEmpty)
+      assert(s.unfinished().size == 2)
+    }
+  }
+
   "one message to two recipients" should "be stored once, with two deliveries" in {
     withStore { s =>
       val e  = envelope(60)

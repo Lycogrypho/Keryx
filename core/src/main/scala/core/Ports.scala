@@ -37,6 +37,12 @@ trait MessageStore:
    *  @return the new delivery */
   def accept(envelope: Envelope, recipient: UserAlias, state: DeliveryState = DeliveryState.Accepted): DeliveryId
 
+  /** Records an accepted message for several recipients: for all of them, or for none if it fails.
+   *  @param envelope   the message
+   *  @param recipients the recipients, one delivery each
+   *  @return the new deliveries, in state `Accepted`, in the recipients' order */
+  def acceptAll(envelope: Envelope, recipients: Seq[UserAlias]): Seq[DeliveryId]
+
   /** Moves a delivery to a new state.
    *  @param id       the delivery
    *  @param state    its new state

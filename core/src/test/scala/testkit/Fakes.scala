@@ -81,6 +81,9 @@ final class MemoryStore extends MessageStore:
     id
   }
 
+  def acceptAll(envelope: Envelope, recipients: Seq[UserAlias]): Seq[DeliveryId] =
+    synchronized(recipients.map(accept(envelope, _)))
+
   def update(id: DeliveryId, state: DeliveryState, deadline: Option[Timestamp] = None): Unit = synchronized {
     rows.get(id).foreach(r => rows(id) = r.copy(state = state, deadline = deadline.orElse(r.deadline)))
   }

@@ -52,7 +52,14 @@ final class SqliteMessageStore private (conn: Connection) extends MessageStore, 
     Using.resource(conn.createStatement())(st => Using.resource(st.executeQuery("PRAGMA journal_mode"))(rs => rs.getString(1)))
   }
 
-  def accept(envelope: Envelope, recipient: UserAlias, state: DeliveryState = DeliveryState.Accepted): DeliveryId = transaction {
+  def accept(envelope: Envelope, recipient: UserAlias, state: DeliveryState = DeliveryState.Accepted): DeliveryId =
+    transaction(insert(envelope, recipient, state))
+
+  def acceptAll(envelope: Envelope, recipients: Seq[UserAlias]): Seq[DeliveryId] =
+    transaction(recipients.map(insert(envelope, _, DeliveryState.Accepted)))
+
+  /** Inserts a message, unless it is there, and a delivery of it. Runs inside a transaction. */
+  private def insert(envelope: Envelope, recipient: UserAlias, state: DeliveryState): DeliveryId =
     prepared("""INSERT OR IGNORE INTO message
                |(id, created, sender, origin, recipient, via, kind, body, signature_key, signature, in_reply_to)
                |VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""".stripMargin) { st =>
@@ -77,7 +84,6 @@ final class SqliteMessageStore private (conn: Connection) extends MessageStore, 
     val id = prepared("SELECT last_insert_rowid()")(st => rows(st)(rs => DeliveryId(rs.getLong(1))).head)
     if state != DeliveryState.Accepted then update(id, state)
     id
-  }
 
   def update(id: DeliveryId, state: DeliveryState, deadline: Option[Timestamp] = None): Unit = locked {
     val s = Codec.state(state)

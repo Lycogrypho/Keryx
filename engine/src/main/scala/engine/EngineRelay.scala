@@ -21,8 +21,9 @@ final class EngineRelay(router: Router, store: MessageStore, submit: DeliveryId 
     yield
       val envelope = Envelope(ids.next(), sender, origin, route.to, via, MessageKind.Message, Body.text(text), None,
                               clock.now(), inReplyTo)
-      // All stored before any is submitted: the last delivery of a group to end reports for them all.
-      val deliveries = route.destinations.map(d => store.accept(envelope, d.recipient.alias))
+      // All stored, or none (F_0058), before any is submitted: the last delivery of a group to end reports for
+      // them all.
+      val deliveries = store.acceptAll(envelope, route.destinations.map(_.recipient.alias))
       // A full queue defers a delivery: the scheduler hands it to the workers on its next tick.
       deliveries.filterNot(submit).foreach(store.update(_, DeliveryState.Deferred(clock.now())))
       envelope.id
