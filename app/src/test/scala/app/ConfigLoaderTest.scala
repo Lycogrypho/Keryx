@@ -45,7 +45,7 @@ class ConfigLoaderTest extends AnyFlatSpec:
 
   "a valid configuration" should "decode users with their channels in order" in {
     val c = loaded(valid)
-    assert(c.directory.user(alias("owner")).map(_.channels) == Some(List(
+    assert(c.directory.user(alias("owner")).map(_.channels).contains(List(
       ChannelIdentity(ChannelKind.Telegram, "1001"), ChannelIdentity(ChannelKind.Mcp, "owner"))))
     assert(c.directory.user(alias("agent")).flatMap(_.intermediateFeedback).contains(false))
   }
@@ -286,6 +286,12 @@ class ConfigLoaderTest extends AnyFlatSpec:
       val secrets = FileSecretStore.load(copy).fold(es => fail(es.mkString), identity)
       assert(ConfigLoader.missingSecrets(config, secrets).isEmpty)
     finally Files.deleteIfExists(copy)
+  }
+
+  "the largest message" should "leave room for its request, up to six times as long (F_0059)" in {
+    def limit(size: String) = valid.replace("access.default", s"limits.max-body-bytes = $size\n  access.default")
+    assert(Keryx.requestBytes(loaded(limit("300M")).limits.maxBodyBytes) > 0)
+    assert(errors(limit("400M")).exists(_.contains("max-body-bytes is too large")))
   }
 
   "the secrets file" should "provide its values by name and report a missing required secret" in {

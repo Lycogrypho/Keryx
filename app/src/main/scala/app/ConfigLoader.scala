@@ -161,7 +161,8 @@ object ConfigLoader:
     val pair      = count(k, "limits", "pair-per-minute", d.pairPerMinute)
     val window    = span(k, "limits", "duplicate-window", d.duplicateWindow, mayBeZero = true)
     val body      = size(k, "limits", "max-body-bytes", d.maxBodyBytes.toLong).flatMap { n =>
-      Either.cond(n <= Int.MaxValue, n.toInt, List(s"keryx.limits.max-body-bytes is too large: $n"))
+      Either.cond(n <= Keryx.LargestBody, n.toInt,
+                  List(s"keryx.limits.max-body-bytes is too large: at most ${Keryx.LargestBody}, not $n"))
     }
     val ip        = count(k, "limits", "ip-per-minute", d.ipPerMinute)
     val failures  = count(k, "limits", "auth-failures", d.authFailures)

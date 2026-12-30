@@ -45,6 +45,20 @@ object Keryx:
   /** How long Telegram may hold a poll open, in seconds. */
   private val PollSeconds = 30
 
+  /** How many times longer JSON escaping can make a text. */
+  private val JsonGrowth = 6
+
+  /** The room for the JSON-RPC envelope around a text, in bytes. */
+  private val JsonEnvelope = 8 * 1024
+
+  /** The largest message body whose request still has a size that fits an `Int` (F_0059). */
+  private[app] val LargestBody: Int = (Int.MaxValue - JsonEnvelope) / JsonGrowth
+
+  /** The largest request that can carry a message.
+   *  @param body the largest message body, in bytes, at most [[LargestBody]]
+   *  @return the request's size in bytes */
+  private[app] def requestBytes(body: Int): Int = body * JsonGrowth + JsonEnvelope
+
   /** Stops a Telegram poller and waits for its thread, without waiting for the poll under way. */
   private def stopPolling(poller: TelegramPoller, thread: Thread): Unit =
     poller.stop()
@@ -99,8 +113,7 @@ object Keryx:
       val relay = GuardedRelay(EngineRelay(Router(config.directory, config.access), store, engine.submit, ids, clock),
                                config.limits, clock)
 
-      // JSON escaping can grow a text up to six times; 8 KiB covers the JSON-RPC envelope.
-      val endpoint = McpEndpoint(relay, AuthFilter.user, config.limits.maxBodyBytes * 6 + 8 * 1024)
+      val endpoint = McpEndpoint(relay, AuthFilter.user, requestBytes(config.limits.maxBodyBytes))
       undo.push(() => endpoint.close())
       val server = HttpServer(config.http.host, config.http.port,
                               AuthFilter(TokenAuth(config.tokens), HttpLimits(config.limits, clock)),

@@ -80,7 +80,7 @@ class DelivererTest extends AnyFlatSpec:
     f.deliverer.process(d)
     assert(f.state(d) == DeliveryState.Delivered(ChannelKind.Telegram))
     assert(f.clock.slept.toSeq == Seq(1.second, 2.seconds))
-    assert(f.store.delivery(d).map(_.attempts.map(_.number)) == Some(List(1, 2, 3)))
+    assert(f.store.delivery(d).map(_.attempts.map(_.number)).contains(List(1, 2, 3)))
   }
 
   it should "fail over to the next channel when retries run out, and report the failed channel to a pull sender" in {
@@ -227,7 +227,7 @@ class DelivererTest extends AnyFlatSpec:
     f.deliverer.process(d)
     assert(f.state(d) == DeliveryState.Delivered(ChannelKind.Telegram))
     assert(f.telegram.sent.map(_._2.take(18)).toSeq == Seq("#0001 agent (1/3):", "#0001 agent (2/3):", "#0001 agent (3/3):"))
-    assert(f.store.delivery(d).map(_.attempts.map(a => (a.part, a.number))) == Some(List((1, 1), (2, 1), (3, 1))))
+    assert(f.store.delivery(d).map(_.attempts.map(a => (a.part, a.number))).contains(List((1, 1), (2, 1), (3, 1))))
     for ref <- Seq("70", "71", "72") do
       assert(f.store.deliveredAs(phone.alias, ChannelKind.Telegram, ref).map(_.id).contains(CountingIds.id(1)), ref)
     assert(f.statuses(agent) == Seq("#0001 delivered to phone via telegram"))

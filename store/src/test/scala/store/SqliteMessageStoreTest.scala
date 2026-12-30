@@ -84,7 +84,7 @@ class SqliteMessageStoreTest extends AnyFlatSpec with BeforeAndAfter:
                      inReplyTo = Some(id(9)))
     withStore { s =>
       val d = s.accept(e, agent)
-      assert(s.delivery(d) == Some(DeliveryRecord(d, e, agent, DeliveryState.Accepted, None, Nil)))
+      assert(s.delivery(d).contains(DeliveryRecord(d, e, agent, DeliveryState.Accepted, None, Nil)))
     }
   }
 
@@ -98,7 +98,7 @@ class SqliteMessageStoreTest extends AnyFlatSpec with BeforeAndAfter:
 
   it should "survive reopening the store" in {
     val d = withStore(_.accept(envelope(2), agent))
-    withStore(s => assert(s.delivery(d).map(_.envelope) == Some(envelope(2))))
+    withStore(s => assert(s.delivery(d).map(_.envelope).contains(envelope(2))))
   }
 
   "every delivery state" should "round-trip, with the deadline" in {
@@ -109,7 +109,7 @@ class SqliteMessageStoreTest extends AnyFlatSpec with BeforeAndAfter:
       for (state, n) <- states.zipWithIndex do
         val d = s.accept(envelope(10 + n), agent)
         s.update(d, state, Some(at(9000 + n)))
-        assert(s.delivery(d).map(r => (r.state, r.deadline)) == Some((state, Some(at(9000 + n)))), state)
+        assert(s.delivery(d).map(r => (r.state, r.deadline)).contains((state, Some(at(9000 + n)))), state)
     }
   }
 
@@ -130,7 +130,7 @@ class SqliteMessageStoreTest extends AnyFlatSpec with BeforeAndAfter:
     withStore { s =>
       val d = s.accept(envelope(4), agent)
       attempts.foreach(s.recordAttempt(d, _))
-      assert(s.delivery(d).map(_.attempts) == Some(attempts))
+      assert(s.delivery(d).map(_.attempts).contains(attempts))
     }
   }
 
