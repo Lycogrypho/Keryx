@@ -24,12 +24,12 @@ class RouterTest extends AnyFlatSpec:
     .fold(es => fail(es.mkString), identity)
   private val router = Router(directory, access)
 
-  "the router" should "identify a sender by its channel identity" in {
-    assert(router.sender(ownerTelegram).map(_.alias).contains(owner.alias))
-    assert(router.sender(ChannelIdentity(ChannelKind.Telegram, "666")).isEmpty)
+  "the directory" should "identify a sender by its channel identity, and nobody by a stranger's" in {
+    assert(directory.identify(ownerTelegram).contains(owner.alias))
+    assert(directory.identify(ChannelIdentity(ChannelKind.Telegram, "666")).isEmpty)
   }
 
-  it should "route to the recipient's channels in its order of preference" in {
+  "the router" should "route to the recipient's channels in its order of preference" in {
     val route = router.route(agent.alias, "owner", None)
     assert(route == Right(Route(owner.alias, List(Destination(owner, List(ownerTelegram, ownerMcp))))))
   }

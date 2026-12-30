@@ -5,6 +5,7 @@ import com.sun.net.httpserver.{HttpExchange, HttpServer as JdkHttpServer}
 
 import java.net.{InetAddress, InetSocketAddress, ServerSocket}
 import java.nio.charset.StandardCharsets.UTF_8
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.{ConcurrentLinkedQueue, Executors}
 import scala.jdk.CollectionConverters.*
 
@@ -20,6 +21,11 @@ final class FakeBotApi:
 
   /** Its address, valid also before [[start]]. */
   val address: String = s"http://127.0.0.1:$port"
+
+  private val asked = AtomicInteger(0)
+
+  /** How many times it was asked for updates. */
+  def polls: Int = asked.get
 
   /** The messages taken, oldest first: the request's path and the body. */
   def sent: Seq[(String, String)] = received.asScala.toSeq
@@ -43,6 +49,7 @@ final class FakeBotApi:
         received.add((path, body))
         s"""{"ok":true,"result":{"message_id":${received.size}}}"""
       else
+        asked.incrementAndGet()
         Thread.sleep(200) // a long poll with nothing to say
         """{"ok":true,"result":[]}"""
     val bytes = json.getBytes(UTF_8)

@@ -65,6 +65,8 @@ class TelegramApiTest extends AnyFlatSpec:
       .sendMessage("1001", "hi").isInstanceOf[Transient])
     assert(failing(r => SttpClientException.ReadException(r, java.net.SocketTimeoutException("read timed out")))
       .sendMessage("1001", "hi").isInstanceOf[Ambiguous])
+    assert(failing(r => SttpClientException.TimeoutException(r, java.net.http.HttpTimeoutException("request timed out")))
+      .sendMessage("1001", "hi") == Ambiguous("no answer from Telegram in time"))
   }
 
   it should "never pass on the token, which is in the URL" in {

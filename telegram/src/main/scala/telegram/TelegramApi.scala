@@ -76,8 +76,9 @@ final class TelegramApi(token: String, backend: SyncBackend, base: String = Tele
       Right((response.code.code, Try(ujson.read(response.body)).toOption))
     catch
       case _: SttpClientException.ConnectException => Left(Transient("cannot connect to Telegram", None))
-      case _: SttpClientException.ReadException    => Left(Ambiguous("no answer from Telegram"))
+      // Before ReadException, of which it is a kind.
       case _: SttpClientException.TimeoutException => Left(Ambiguous("no answer from Telegram in time"))
+      case _: SttpClientException.ReadException    => Left(Ambiguous("no answer from Telegram"))
       case NonFatal(e)                             => Left(Ambiguous(s"request to Telegram failed (${e.getClass.getSimpleName})"))
 
 /** The Bot API's address, and reading its JSON. */

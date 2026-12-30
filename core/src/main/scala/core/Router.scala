@@ -33,17 +33,11 @@ object RouteError:
   /** The one text for an unknown, forbidden or malformed recipient. */
   inline val UnknownRecipientText = "unknown recipient"
 
-/** The relay policy (DN3): resolves identities to users, checks the access list, and picks the
- *  channel order. Pure, so the whole policy is tested without a network.
+/** The relay policy (DN3): checks the access list, and picks the channel order. Pure, so the whole
+ *  policy is tested without a network.
  *  @param directory the configured users and groups
  *  @param access    who may write to whom */
 final class Router(directory: Directory, access: AccessPolicy):
-
-  /** The user an authenticated channel identity belongs to.
-   *  @param identity the identity as the channel asserted it
-   *  @return the user, or `None` for a stranger, whose request is ignored (DN1) */
-  def sender(identity: ChannelIdentity): Option[User] =
-    directory.identify(identity).flatMap(directory.user)
 
   /** The route of a message.
    *  @param sender the sender, already identified

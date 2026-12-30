@@ -7,6 +7,7 @@ import org.jivesoftware.smack.{ConnectionListener, SmackException}
 import org.jivesoftware.smack.ConnectionConfiguration.SecurityMode
 import org.jivesoftware.smack.filter.{StanzaFilter, StanzaTypeFilter}
 import org.jivesoftware.smack.packet.{Message, StandardExtensionElement, Stanza, StanzaError}
+import org.jivesoftware.smack.roster.Roster
 import org.jivesoftware.smack.tcp.{XMPPTCPConnection, XMPPTCPConnectionConfiguration}
 import org.jivesoftware.smackx.ping.PingManager
 import org.jxmpp.jid.impl.JidCreate
@@ -73,6 +74,7 @@ final class SmackLink(account: XmppAccount, settings: LinkSettings = LinkSetting
     val broken     = CountDownLatch(1)
     connection.setUseStreamManagement(false)
     connection.setReplyTimeout(settings.replyTimeout.toMillis)
+    Roster.getInstanceFor(connection).setRosterLoadedAtLogin(false) // the users are in Keryx's configuration
     connection.addSyncStanzaListener(s => receive(s, onMessage), StanzaTypeFilter.MESSAGE)
     connection.addConnectionListener(new ConnectionListener {
       override def connectionClosed(): Unit                    = broken.countDown()

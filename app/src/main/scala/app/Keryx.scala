@@ -28,11 +28,7 @@ final class Keryx private (store: SqliteMessageStore, engine: Engine, engineThre
   def stop(): Unit = synchronized {
     if !stopped then
       stopped = true
-      poller.foreach { (p, t) =>
-        p.stop()
-        t.interrupt()
-        t.join(5_000)
-      }
+      poller.foreach(Keryx.stopPolling)
       server.stop()
       engine.stop()
       engineThread.join(10_000)
@@ -48,6 +44,12 @@ object Keryx:
 
   /** How long Telegram may hold a poll open, in seconds. */
   private val PollSeconds = 30
+
+  /** Stops a Telegram poller and waits for its thread, without waiting for the poll under way. */
+  private def stopPolling(poller: TelegramPoller, thread: Thread): Unit =
+    poller.stop()
+    thread.interrupt()
+    thread.join(5_000)
 
   /** Opens the keystore the configuration names, if any.
    *  @param config  the checked configuration
@@ -116,6 +118,7 @@ object Keryx:
         val p       = TelegramPoller(offset => api.getUpdates(offset, PollSeconds), inbound.handle)
         (p, Thread.ofVirtual().name("keryx-telegram").start(() => p.run()))
       }
+      poller.foreach((p, t) => undo.push(() => stopPolling(p, t)))
       link.foreach { l =>
         def reply(to: String, text: String): Unit = l.send(to, Render.fit(text, ChannelKind.Xmpp.textLimit)) match
           case DeliveryOutcome.Sent(_) => ()

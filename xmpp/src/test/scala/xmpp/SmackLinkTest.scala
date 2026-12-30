@@ -30,6 +30,15 @@ class SmackLinkTest extends AnyFlatSpec:
   private def online(server: FakeXmppServer): Unit =
     assert(eventually()(server.received("presence").nonEmpty))
 
+  "a login" should "not ask for the contact list, which Keryx does not use (F_0054)" in {
+    val server = FakeXmppServer()
+    linked(server) { (link, _) =>
+      online(server)
+      link.send("owner@localhost", "x")
+      assert(!server.received("iq").exists(_.contains("jabber:iq:roster")))
+    }
+  }
+
   "a message" should "be sent once the server has taken it, under its XMPP ID" in {
     val server = FakeXmppServer()
     linked(server) { (link, _) =>
