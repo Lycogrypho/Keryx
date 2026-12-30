@@ -37,6 +37,7 @@ package "engine (Ox)" as engine {
 package "store (sqlite-jdbc)" as store {
     class SqliteMessageStore
     object Migrations
+    object DatabaseFile
 }
 
 package "http (Jetty 12 ee11)" as http {
@@ -107,6 +108,7 @@ Deliverer --> ChannelAdapter
 Deliverer --> MessageStore
 Deliverer --> Render
 SqliteMessageStore --> Migrations
+SqliteMessageStore --> DatabaseFile
 HttpServer --> AuthFilter
 HttpServer --> Tls
 AuthFilter --> TokenAuth

@@ -180,7 +180,8 @@ are the same as on Telegram, and so are native replies, if your client has them.
   of a message. Repeated failed logins lock an address out for a while. The sample lists the
   limits.
 - Keryx reads every message it relays: end-to-end encryption on a channel ends at Keryx. Messages
-  are stored unencrypted in `keryx.db`.
+  are stored unencrypted in `keryx.db`. On Linux and macOS Keryx creates it readable by its owner only,
+  and warns at start if others may use it; on Windows, keep it in a folder only you can open.
 
 ## License
 

@@ -235,9 +235,11 @@ object SqliteMessageStore:
   /** Opens or creates the database, turns on write-ahead logging and foreign keys, and applies
    *  the migrations. The connection comes from the SQLite driver itself, not from
    *  `DriverManager`, whose JVM-wide registry hides a driver loaded by another class loader.
+   *  A new database is for its owner only; one that is open to others is warned about (F_0053).
    *  @param path the database file
    *  @return the store, which the caller closes */
   def open(path: Path): SqliteMessageStore =
+    DatabaseFile.prepare(path).foreach(System.getLogger("keryx.store").log(System.Logger.Level.WARNING, _))
     val conn = org.sqlite.JDBC.createConnection(s"jdbc:sqlite:${path.toAbsolutePath}", Properties())
     try
       Using.resource(conn.createStatement()) { st =>
