@@ -300,6 +300,20 @@ class ConfigLoaderTest extends AnyFlatSpec:
     finally Files.deleteIfExists(file)
   }
 
+  it should "never quote a secret when it cannot be read, but say near which line (F_0048)" in {
+    val mistakes = Seq(
+      """bot "s3cret"""", "bot = ${s3cret}", """bot = "s3cret""", "bot = s3cret:abc", "bot = s3cret$abc",
+      """bot = "s3cret\q"""", """bot = "x" "s3cret" = "y"""")
+    val file = Files.createTempFile("keryx-secrets", ".conf")
+    try
+      for mistake <- mistakes do
+        Files.writeString(file, s"first = \"ok\"\n$mistake\n")
+        val errors = FileSecretStore.load(file).left.getOrElse(fail(s"accepted: $mistake"))
+        assert(!errors.exists(_.contains("s3cret")), mistake)
+        assert(errors.exists(_.matches("(?s).*near line [23]:.*")), mistake)
+    finally Files.deleteIfExists(file)
+  }
+
   it should "be refused when group or others may read it, where permissions are POSIX" in {
     val file = Files.createTempFile("keryx-secrets", ".conf")
     try

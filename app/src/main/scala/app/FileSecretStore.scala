@@ -1,7 +1,7 @@
 package it.grypho.scala.keryx
 package app
 
-import com.typesafe.config.{ConfigFactory, ConfigParseOptions, ConfigValueType}
+import com.typesafe.config.{ConfigException, ConfigFactory, ConfigParseOptions, ConfigValueType}
 import core.SecretStore
 
 import java.nio.file.attribute.PosixFilePermission
@@ -44,10 +44,21 @@ object FileSecretStore:
 
   private def read(file: Path): Either[List[String], FileSecretStore] =
     Try(ConfigFactory.parseFile(file.toFile, ConfigParseOptions.defaults.setAllowMissing(false)).resolve()).toEither
-      .left.map(e => List(s"cannot read the secrets file $file: ${e.getMessage}"))
+      .left.map(e => List(s"cannot read the secrets file $file${mistake(e)}"))
       .flatMap { c =>
         val entries = c.entrySet.asScala.toList.map(e => e.getKey -> e.getValue).sortBy(_._1)
         val notText = entries.collect { case (k, v) if v.valueType != ConfigValueType.STRING => s"the secret '$k' is not text: quote it" }
         if notText.nonEmpty then Left(notText)
         else Right(FileSecretStore(entries.map((k, v) => k -> v.unwrapped.toString).toMap))
       }
+
+  /** Why the file cannot be read. The parser's own message may quote a secret, so of a mistake in the
+   *  text only the line is told: "near", because the parser can notice it one line later (F_0048). */
+  private def mistake(e: Throwable): String = e match
+    case io: ConfigException.IO => s": ${io.getMessage}"
+    case _ =>
+      val origin = e match
+        case c: ConfigException => Option(c.origin)
+        case _                  => None
+      origin.map(_.lineNumber).filter(_ > 0).fold("")(n => s", near line $n") + ": write each secret as name = \"value\", in double quotes, " +
+        "with \\\\ for a backslash and \\\" for a double quote"
