@@ -74,6 +74,14 @@ class SqliteMessageStoreTest extends AnyFlatSpec with BeforeAndAfter:
     }
   }
 
+  it should "start in the state it is given (F_0047)" in {
+    withStore { s =>
+      val d = s.accept(envelope(5), agent, DeliveryState.Stored)
+      assert(s.delivery(d).map(_.state).contains(DeliveryState.Stored))
+      assert(s.mailbox(agent, 10).map(_.id) == Seq(envelope(5).id))
+    }
+  }
+
   it should "survive reopening the store" in {
     val d = withStore(_.accept(envelope(2), agent))
     withStore(s => assert(s.delivery(d).map(_.envelope) == Some(envelope(2))))

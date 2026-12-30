@@ -54,6 +54,17 @@ class DelivererTest extends AnyFlatSpec:
     assert(f.statuses(agent) == Seq("#0001 delivered to owner via telegram"))
   }
 
+  it should "leave its status in the sender's mailbox in one step (F_0047)" in {
+    val f       = Fixture()()
+    val d       = f.send(agent, owner)
+    val updated = scala.collection.mutable.Set.empty[DeliveryId]
+    val store   = FaultyStore(f.store, (method, id) => { if method == "update" then updated += id; false })
+    Deliverer(store, directory, Map(ChannelKind.Telegram -> f.telegram), f.clock, f.ids, f.settings, f.breakers,
+              f.clock.sleep).process(d)
+    assert(f.statuses(agent) == Seq("#0001 delivered to owner via telegram"))
+    assert(updated.toSet == Set(d))
+  }
+
   it should "show which message it answers, and keep the channel's own ID" in {
     val f = Fixture(Sent(Some("77")))()
     val d = f.store.accept(Envelope(f.ids.next(), agent.alias, ChannelKind.Mcp, owner.alias, None, MessageKind.Message,

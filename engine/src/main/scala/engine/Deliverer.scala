@@ -35,6 +35,12 @@ final class Deliverer(store: MessageStore, directory: Directory, adapters: Map[C
   def process(id: DeliveryId): Unit =
     store.delivery(id).filterNot(_.state.isFinal).foreach(deliver)
 
+  /** Ends the round of a delivery whose [[process]] threw, as if every channel had failed: it is
+   *  deferred within its deadline, or fails at once with no retry TTL. A final delivery is left alone.
+   *  @param id the delivery */
+  def recover(id: DeliveryId): Unit =
+    store.delivery(id).filterNot(_.state.isFinal).foreach(fail(_, List("internal error")))
+
   private def deliver(record: DeliveryRecord): Unit =
     val now = clock.now()
     val to  = record.recipient.value
@@ -207,7 +213,7 @@ final class Deliverer(store: MessageStore, directory: Directory, adapters: Map[C
               if fits(sender.alias, body) then
                 val note = Envelope(ids.next(), envelope.to, envelope.origin, sender.alias, None, MessageKind.Status,
                                     body, None, clock.now())
-                store.update(store.accept(note, sender.alias), DeliveryState.Stored)
+                store.accept(note, sender.alias, DeliveryState.Stored)
               else log.log(System.Logger.Level.WARNING, s"status dropped, mailbox of ${sender.alias.value} full")
             case ChannelMode.Push =>
               for

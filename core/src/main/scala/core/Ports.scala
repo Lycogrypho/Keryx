@@ -33,8 +33,9 @@ trait MessageStore:
   /** Records an accepted message for one recipient. A message already stored is kept as it is.
    *  @param envelope  the message
    *  @param recipient the recipient of this delivery
-   *  @return the new delivery, in state `Accepted` */
-  def accept(envelope: Envelope, recipient: UserAlias): DeliveryId
+   *  @param state     the delivery's first state, recorded together with the message
+   *  @return the new delivery */
+  def accept(envelope: Envelope, recipient: UserAlias, state: DeliveryState = DeliveryState.Accepted): DeliveryId
 
   /** Moves a delivery to a new state.
    *  @param id       the delivery

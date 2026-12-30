@@ -5,6 +5,7 @@ import core.*
 import org.scalatest.flatspec.AnyFlatSpec
 import testkit.*
 
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger}
 import scala.concurrent.duration.*
 
 /** F_0008: the relay service and the engine's workers and scheduler (DN7). */
@@ -109,7 +110,7 @@ class EngineTest extends AnyFlatSpec:
     while !condition && System.nanoTime() < deadline do Thread.sleep(10)
     assert(condition)
 
-  private final class Running(store: MemoryStore):
+  private final class Running(store: MessageStore):
     val clock     = ManualClock()
     val telegram  = ScriptedAdapter(ChannelKind.Telegram)
     val settings  = EngineSettings(workers = 2, tick = 20.millis)
@@ -159,6 +160,40 @@ class EngineTest extends AnyFlatSpec:
       val d = accepted(store, 1)
       store.update(d, DeliveryState.Deferred(r.clock.now()))
       eventually(store.delivery(d).exists(_.state == DeliveryState.Delivered(ChannelKind.Telegram)))
+    finally r.stop()
+  }
+
+  it should "defer a delivery whose handling fails, tell the sender, and deliver it in the next round (F_0047)" in {
+    val memory   = MemoryStore()
+    val failures = AtomicInteger(1)
+    val r = Running(FaultyStore(memory, (method, _) => method == "update" && failures.getAndDecrement() > 0)).start()
+    try
+      val start = r.clock.now()
+      val d     = accepted(memory, 100)
+      assert(r.engine.submit(d))
+      eventually(memory.mailbox(agent.alias, 10).exists(_.body.asText.startsWith("#0064 not delivered yet to owner")))
+      assert(memory.delivery(d).map(x => (x.state, x.deadline)).contains(
+        (DeliveryState.Deferred(start + r.settings.retryInterval), Some(start + r.settings.retryTtl))))
+      r.clock.advance(r.settings.retryInterval)
+      eventually(memory.delivery(d).exists(_.state == DeliveryState.Delivered(ChannelKind.Telegram)))
+    finally r.stop()
+  }
+
+  it should "come back to a delivery when the store works again (F_0047)" in {
+    val memory = MemoryStore()
+    val down   = AtomicBoolean(true)
+    val failed = AtomicInteger(0)
+    val r = Running(FaultyStore(memory, (_, _) => down.get && failed.incrementAndGet() > 0)).start()
+    try
+      val d = accepted(memory, 100)
+      assert(r.engine.submit(d))
+      eventually(failed.get >= 1)
+      down.set(false)
+      // The engine notes the time of the failure a moment after it, so the clock moves until it is reached.
+      eventually {
+        r.clock.advance(1.minute)
+        memory.delivery(d).exists(_.state == DeliveryState.Delivered(ChannelKind.Telegram))
+      }
     finally r.stop()
   }
 

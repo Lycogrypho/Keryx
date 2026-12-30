@@ -48,7 +48,7 @@ final class OutageNotices(admin: User, store: MessageStore, ids: IdGenerator, br
 
   private def tell(kind: ChannelKind, text: String, now: Timestamp): Unit =
     val notice = Envelope(ids.next(), admin.alias, kind, admin.alias, None, MessageKind.Status, Body.text(text), None, now)
-    store.update(store.accept(notice, admin.alias), DeliveryState.Deferred(now))
+    store.accept(notice, admin.alias, DeliveryState.Deferred(now))
 
   /** Why an attempt failed, to end a notice with. */
   private def reason(outcome: DeliveryOutcome): String = outcome match

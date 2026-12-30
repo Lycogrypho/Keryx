@@ -73,11 +73,11 @@ final class MemoryStore extends MessageStore:
   private def record(r: Row): DeliveryRecord =
     DeliveryRecord(r.id, messages(r.messageId), r.recipient, r.state, r.deadline, r.attempts)
 
-  def accept(envelope: Envelope, recipient: UserAlias): DeliveryId = synchronized {
+  def accept(envelope: Envelope, recipient: UserAlias, state: DeliveryState = DeliveryState.Accepted): DeliveryId = synchronized {
     if !messages.contains(envelope.id) then messages(envelope.id) = envelope
     next += 1
     val id = DeliveryId(next)
-    rows(id) = Row(id, envelope.id, recipient, DeliveryState.Accepted, None, Nil, false)
+    rows(id) = Row(id, envelope.id, recipient, state, None, Nil, false)
     id
   }
 
@@ -136,3 +136,21 @@ final class MemoryStore extends MessageStore:
 
   /** Every delivery, for assertions. */
   def all: Seq[DeliveryRecord] = synchronized(rows.values.map(record).toSeq)
+
+/** A [[MessageStore]] whose reads and updates of single deliveries can fail, as a database's do.
+ *  @param inner the store behind it
+ *  @param fails whether a call throws, given the method's name and the delivery */
+final class FaultyStore(inner: MemoryStore, fails: (String, DeliveryId) => Boolean) extends MessageStore:
+
+  export inner.{delivery as _, update as _, all as _, *}
+
+  private def checked(method: String, id: DeliveryId): Unit =
+    if fails(method, id) then throw IllegalStateException(s"$method failed, as the test asked")
+
+  def delivery(id: DeliveryId): Option[DeliveryRecord] =
+    checked("delivery", id)
+    inner.delivery(id)
+
+  def update(id: DeliveryId, state: DeliveryState, deadline: Option[Timestamp] = None): Unit =
+    checked("update", id)
+    inner.update(id, state, deadline)
