@@ -19,6 +19,7 @@ Global / excludeLintKeys ++= Set(idePackagePrefix, ideOutputDirectory)
 
 lazy val ScalaTestVersion = "3.2.20"
 lazy val SmackVersion     = "4.5.1"
+lazy val JacksonVersion   = "3.2.4"
 
 /** The settings every module shares: its package prefix, the IDE's own output folders and the test
  *  framework. An IDE build deletes the classes it knows of; in sbt's folders, sbt then caches what is
@@ -60,12 +61,16 @@ lazy val http = module("http")
 lazy val mcp = module("mcp")
   .dependsOn(coreWithTests)
   .settings(
-    // The official MCP Java SDK (DN10, F_0011). 2.2.1's own Jackson (3.1.9) and Reactor (3.9.0) had no
-    // advisory on osv.dev on 2026-12-27, so Leonardo's overrides are not needed; McpRuntimeTest checks
-    // what the classpath carries. The servlet API is provided by Jetty, through `http` in `app`.
+    // The official MCP Java SDK (DN10, F_0011). It brings Jackson 3.2.1, which has known vulnerabilities, so a
+    // fixed Jackson is asked for here (F_0049): as dependencies, not `dependencyOverrides`, which `app` would
+    // not inherit. McpRuntimeTest checks what the classpath carries. The servlet API is provided by Jetty,
+    // through `http` in `app`.
     libraryDependencies ++= Seq(
-      "io.modelcontextprotocol.sdk" % "mcp"                 % "2.2.1",
-      "jakarta.servlet"             % "jakarta.servlet-api" % "6.1.0" % Provided
+      "io.modelcontextprotocol.sdk" % "mcp"                     % "2.2.1",
+      "tools.jackson.core"          % "jackson-core"            % JacksonVersion,
+      "tools.jackson.core"          % "jackson-databind"        % JacksonVersion,
+      "tools.jackson.dataformat"    % "jackson-dataformat-yaml" % JacksonVersion,
+      "jakarta.servlet"             % "jakarta.servlet-api"     % "6.1.0" % Provided
     )
   )
 lazy val telegram = module("telegram")
