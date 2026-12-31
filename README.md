@@ -168,7 +168,9 @@ are the same as on Telegram, and so are native replies, if your client has them.
 
 - The server must offer TLS with a certificate Java trusts. For a server with a self-signed
   certificate, start Keryx with `-Djavax.net.ssl.trustStore=<keystore with the certificate>`.
-- Keryx does not support OMEMO: turn encryption off in the chat with it.
+- Keryx cannot read OMEMO or OpenPGP yet. It does not relay an encrypted message, and tells its sender so. Until
+  it can, turn encryption off in the chat with it: TLS still protects the messages on the network, but the XMPP
+  servers can read them.
 - Keryx reports a message as delivered when its own server has taken it. If the recipient's server
   refuses it later, Keryx only logs that.
 

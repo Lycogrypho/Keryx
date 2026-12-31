@@ -136,6 +136,26 @@ class SmackLinkTest extends AnyFlatSpec:
     }
   }
 
+  "an encrypted message" should "come in as such, without the text that stands in for it (F_0064)" in {
+    val server = FakeXmppServer()
+    linked(server) { (_, got) =>
+      online(server)
+      val omemo = "<encrypted xmlns='eu.siacs.conversations.axolotl'><header sid='1'><key rid='2'>AA==</key>" +
+        "<iv>AA==</iv></header>"
+      def push(content: String): Unit =
+        server.push(s"<message type='chat' from='owner@localhost/phone' id='e1'>$content</message>")
+      push(s"$omemo<payload>AA==</payload></encrypted><body>I sent you an OMEMO encrypted message</body>" +
+        "<encryption xmlns='urn:xmpp:eme:0' name='OMEMO' namespace='eu.siacs.conversations.axolotl'/>")
+      push(s"$omemo<payload>AA==</payload></encrypted>")
+      push("<encryption xmlns='urn:xmpp:eme:0' namespace='urn:example:other'/><body>placeholder</body>")
+      push(s"$omemo</encrypted>") // only keys, sent by the client on its own: there is no message in it
+      push("<body>last</body>")
+      assert(eventually()(got().exists(_.text == "last")))
+      assert(got() == Seq.fill(3)(IncomingChat("owner@localhost", "", encrypted = true)) :+
+        IncomingChat("owner@localhost", "last"))
+    }
+  }
+
   "a room's message, an error and an empty message" should "be ignored" in {
     val server = FakeXmppServer()
     linked(server) { (_, got) =>

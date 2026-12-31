@@ -30,7 +30,7 @@ class KeryxXmppTest extends AnyFlatSpec:
       out.add((to, text))
       DeliveryOutcome.Sent(Some(s"m${out.size}"))
 
-  private val secrets: SecretStore = Map("xmpp" -> "pw", "bot" -> "TOKEN").get
+  private val secrets: SecretStore = name => Map("xmpp" -> "pw", "bot" -> "TOKEN").get(name)
 
   /** An XMPP user and an MCP one, with more settings if a test needs them. */
   private def config(more: String = ""): KeryxConfig =

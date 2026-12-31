@@ -11,7 +11,9 @@ import scala.concurrent.duration.*
  *  @param clock   the clock, for the usage reply's limit */
 final class ChatHandler(channel: ChannelKind, relay: Relay, clock: Clock):
 
-  private val lastUsage = mutable.Map.empty[UserAlias, Timestamp]
+  /** When each user last got a usage reply or an explanation (`false`), and was told of an encrypted
+   *  message (`true`): apart, so neither silences the other. */
+  private val lastTold = mutable.Map.empty[(UserAlias, Boolean), Timestamp]
 
   /** Handles one message.
    *  @param user    its sender
@@ -36,6 +38,12 @@ final class ChatHandler(channel: ChannelKind, relay: Relay, clock: Clock):
       case ChatCommand.Invalid(reason) => explanation(user, s"$reason. ${ChatCommand.Usage}")
     answer.map(ChatCommand.ReplyPrefix + _)
 
+  /** Handles an encrypted message, which Keryx cannot read and does not relay (F_0064).
+   *  @param user its sender
+   *  @return Keryx's answer to the sender, at most once a minute */
+  def unreadable(user: UserAlias): Option[String] =
+    explanation(user, ChatHandler.Unreadable, encrypted = true).map(ChatCommand.ReplyPrefix + _)
+
   private def who(user: UserAlias): String =
     val names  = relay.recipients(user).map(_.value)
     val groups = relay.groups(user).map(_.value)
@@ -44,15 +52,21 @@ final class ChatHandler(channel: ChannelKind, relay: Relay, clock: Clock):
 
   /** A usage reply or an explanation, at most one a minute per user, so Keryx cannot be made to
    *  answer every line of a flood, nor loop with a bot that replies to it. */
-  private def explanation(user: UserAlias, text: String): Option[String] = synchronized {
+  private def explanation(user: UserAlias, text: String, encrypted: Boolean = false): Option[String] = synchronized {
     val now = clock.now()
-    val due = lastUsage.get(user).forall(last => !now.isBefore(last + 1.minute))
-    if due then lastUsage(user) = now
+    val due = lastTold.get((user, encrypted)).forall(last => !now.isBefore(last + 1.minute))
+    if due then lastTold((user, encrypted)) = now
     Option.when(due)(text)
   }
 
 /** The texts of [[ChatHandler]]. */
 object ChatHandler:
+
+  /** The answer to an encrypted message Keryx cannot read. It speaks of the next ones too, because they
+   *  get no answer within the same minute. */
+  val Unreadable: String =
+    "I could not read your encrypted message, so it was not sent; the next ones will not be either while this " +
+    "chat is encrypted"
 
   /** The answer to a native reply whose message Keryx cannot place: a status, a usage reply, or a
    *  message it has no channel ID for. */

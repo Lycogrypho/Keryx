@@ -21,4 +21,6 @@ final class XmppInbound(identify: ChannelIdentity => Option[UserAlias], relay: R
   def handle(message: IncomingChat): Unit =
     identify(ChannelIdentity(ChannelKind.Xmpp, message.from)) match
       case None       => ignored(s"xmpp: stranger ${message.from}")
-      case Some(user) => chat.handle(user, message.text, message.replyTo).foreach(reply(message.from, _))
+      case Some(user) =>
+        val answer = if message.encrypted then chat.unreadable(user) else chat.handle(user, message.text, message.replyTo)
+        answer.foreach(reply(message.from, _))

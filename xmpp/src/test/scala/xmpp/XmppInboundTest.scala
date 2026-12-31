@@ -46,9 +46,21 @@ class XmppInboundTest extends AnyFlatSpec:
     assert(f.sent.toSeq == Seq((owner, ChannelKind.Xmpp, "agent", "yes", Some(CountingIds.id(7)))))
   }
 
+  "an encrypted message" should "not be relayed, and its sender should be told so once a minute (F_0064)" in {
+    val f = Fixture()
+    f.inbound.handle(IncomingChat("owner@example.org", "hello"))
+    f.inbound.handle(IncomingChat("owner@example.org", "", Some("m7"), encrypted = true))
+    f.inbound.handle(IncomingChat("owner@example.org", "", encrypted = true))
+    assert(f.sent.isEmpty)
+    assert(f.replies.size == 2)
+    assert(f.replies.head._2.startsWith("keryx: not a command"))
+    assert(f.replies.last == "owner@example.org" -> s"keryx: ${ChatHandler.Unreadable}")
+  }
+
   "a stranger" should "get no answer, and be logged" in {
     val f = Fixture()
     f.inbound.handle(IncomingChat("mallory@example.net", "/to agent hello"))
+    f.inbound.handle(IncomingChat("mallory@example.net", "", encrypted = true))
     assert(f.sent.isEmpty && f.replies.isEmpty)
-    assert(f.ignored.toSeq == Seq("xmpp: stranger mallory@example.net"))
+    assert(f.ignored.toSeq == Seq.fill(2)("xmpp: stranger mallory@example.net"))
   }

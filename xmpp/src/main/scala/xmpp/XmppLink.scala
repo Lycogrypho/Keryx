@@ -4,10 +4,11 @@ package xmpp
 import core.DeliveryOutcome
 
 /** A chat message received over XMPP.
- *  @param from    the sender's address, without the resource, as the servers assert it
- *  @param text    its text, without the quoted text of the message it replies to
- *  @param replyTo the ID of the message it replies to, if it is a native reply (XEP-0461) */
-final case class IncomingChat(from: String, text: String, replyTo: Option[String] = None)
+ *  @param from      the sender's address, without the resource, as the servers assert it
+ *  @param text      its text, without the quoted text of the message it replies to; empty if encrypted
+ *  @param replyTo   the ID of the message it replies to, if it is a native reply (XEP-0461)
+ *  @param encrypted whether its text is encrypted, so Keryx cannot read it */
+final case class IncomingChat(from: String, text: String, replyTo: Option[String] = None, encrypted: Boolean = false)
 
 /** Keryx's own XMPP account.
  *  @param address  its address

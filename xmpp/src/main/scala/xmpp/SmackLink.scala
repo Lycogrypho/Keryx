@@ -6,7 +6,7 @@ import core.DeliveryOutcome.*
 import org.jivesoftware.smack.{ConnectionListener, SmackException}
 import org.jivesoftware.smack.ConnectionConfiguration.SecurityMode
 import org.jivesoftware.smack.filter.{StanzaFilter, StanzaTypeFilter}
-import org.jivesoftware.smack.packet.{Message, StandardExtensionElement, Stanza, StanzaError}
+import org.jivesoftware.smack.packet.{Message, StandardExtensionElement, Stanza, StanzaError, XmlElement}
 import org.jivesoftware.smack.roster.Roster
 import org.jivesoftware.smack.sasl.{SASLError, SASLErrorException}
 import org.jivesoftware.smack.tcp.{XMPPTCPConnection, XMPPTCPConnectionConfiguration}
@@ -183,8 +183,32 @@ object SmackLink:
     val points = text.codePoints().map(c => if allowed(c) then c else 0xFFFD).toArray
     String(points, 0, points.length)
 
-  /** A message as Keryx reads it, if it has a sender and a text. */
+  /** The namespaces of OMEMO: the one most clients use, and those of the later versions. */
+  private val Omemo = Set("eu.siacs.conversations.axolotl", "urn:xmpp:omemo:1", "urn:xmpp:omemo:2")
+
+  /** Whether a message's text is encrypted: its body, if any, only stands in for it. An OMEMO message
+   *  with neither body nor payload just exchanges keys. */
+  private def isEncrypted(m: Message): Boolean =
+    val hasBody = Option(m.getBody).isDefined
+    m.getExtensions.asScala.exists { e =>
+      (e.getElementName, e.getNamespace) match
+        case ("encryption", "urn:xmpp:eme:0") => hasBody // XEP-0380: names the method, whatever it is
+        case ("encrypted", ns) if Omemo(ns)    => hasBody || hasPayload(e)
+        case ("openpgp", "urn:xmpp:openpgp:0") | ("x", "jabber:x:encrypted") => true
+        case _ => false
+    }
+
+  private def hasPayload(encrypted: XmlElement): Boolean = encrypted match
+    case e: StandardExtensionElement => e.getElements.asScala.exists(_.getElementName == "payload")
+    case _                           => true
+
+  /** A message as Keryx reads it, if it has a sender and a text, readable or not. */
   private def incoming(m: Message): Option[IncomingChat] =
+    if isEncrypted(m) then
+      Option(m.getFrom).map(from => IncomingChat(from.asBareJid.toString, "", encrypted = true))
+    else readable(m)
+
+  private def readable(m: Message): Option[IncomingChat] =
     val extensions = m.getExtensions.asScala.toSeq.collect { case e: StandardExtensionElement => e }
     val replyTo = extensions.find(e => e.getElementName == "reply" && e.getNamespace == "urn:xmpp:reply:0")
       .flatMap(e => Option(e.getAttributeValue("id")))
