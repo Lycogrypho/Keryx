@@ -6,6 +6,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import testkit.Eventually.eventually
 
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.logging.{Handler, LogRecord, Logger}
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 
@@ -36,6 +37,37 @@ class SmackLinkTest extends AnyFlatSpec:
       online(server)
       link.send("owner@localhost", "x")
       assert(!server.received("iq").exists(_.contains("jabber:iq:roster")))
+    }
+  }
+
+  /** Runs a test with what the connection logs. */
+  private def logged(test: (() => Seq[String]) => Unit): Unit =
+    val lines   = ConcurrentLinkedQueue[String]()
+    val logger  = Logger.getLogger("keryx.xmpp")
+    val handler = new Handler:
+      override def publish(record: LogRecord): Unit = lines.add(record.getMessage)
+      override def flush(): Unit                    = ()
+      override def close(): Unit                    = ()
+    logger.addHandler(handler)
+    try test(() => lines.asScala.toSeq) finally logger.removeHandler(handler)
+
+  it should "when refused, tell the operator what to check, without the password, and not hurry to try again (F_0063)" in {
+    val server = FakeXmppServer(refusal = Some("not-authorized"))
+    logged { lines =>
+      linked(server, quick.copy(maxWait = 1.minute)) { (_, _) =>
+        assert(eventually()(lines().nonEmpty))
+        Thread.sleep(500)
+        assert(lines() == Seq("xmpp: the server refused the login of keryx@localhost (not-authorized): " +
+          "check the account, and its password in the secrets file"))
+        assert(server.received("auth").size == 1)
+      }
+    }
+  }
+
+  it should "be tried again soon when the server only fails for now (F_0063)" in {
+    val server = FakeXmppServer(refusal = Some("temporary-auth-failure"))
+    linked(server, quick.copy(maxWait = 1.minute)) { (_, _) =>
+      assert(eventually()(server.received("auth").size > 1))
     }
   }
 

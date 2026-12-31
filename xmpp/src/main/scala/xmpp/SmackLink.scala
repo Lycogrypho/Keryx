@@ -8,6 +8,7 @@ import org.jivesoftware.smack.ConnectionConfiguration.SecurityMode
 import org.jivesoftware.smack.filter.{StanzaFilter, StanzaTypeFilter}
 import org.jivesoftware.smack.packet.{Message, StandardExtensionElement, Stanza, StanzaError}
 import org.jivesoftware.smack.roster.Roster
+import org.jivesoftware.smack.sasl.{SASLError, SASLErrorException}
 import org.jivesoftware.smack.tcp.{XMPPTCPConnection, XMPPTCPConnectionConfiguration}
 import org.jivesoftware.smackx.ping.PingManager
 import org.jxmpp.jid.impl.JidCreate
@@ -62,14 +63,16 @@ final class SmackLink(account: XmppAccount, settings: LinkSettings = LinkSetting
 
   @tailrec
   private def keepConnected(onMessage: IncomingChat => Unit, wait: FiniteDuration): Unit =
-    val worked = session(onMessage)
-    val pause  = if worked then settings.firstWait else wait
+    val pause = session(onMessage) match
+      case SmackLink.Ending.Worked  => settings.firstWait
+      case SmackLink.Ending.Failed  => wait
+      case SmackLink.Ending.Refused => settings.maxWait
     if !stopping.await(pause.toMillis, TimeUnit.MILLISECONDS) then
       keepConnected(onMessage, (pause * 2).min(settings.maxWait))
 
   /** One connection, from its opening until it breaks.
-   *  @return whether it logged in */
-  private def session(onMessage: IncomingChat => Unit): Boolean =
+   *  @return how it ended */
+  private def session(onMessage: IncomingChat => Unit): SmackLink.Ending =
     val connection = XMPPTCPConnection(configuration)
     val broken     = CountDownLatch(1)
     connection.setUseStreamManagement(false)
@@ -88,11 +91,15 @@ final class SmackLink(account: XmppAccount, settings: LinkSettings = LinkSetting
       log.log(System.Logger.Level.INFO, s"xmpp connected as ${account.address}")
       while !broken.await(settings.pingEvery.toMillis, TimeUnit.MILLISECONDS) && answers(connection) do ()
       if stopping.getCount > 0 then log.log(System.Logger.Level.WARNING, "xmpp connection lost")
-      true
+      SmackLink.Ending.Worked
     catch
+      case e: SASLErrorException if e.getSASLFailure.getSASLError != SASLError.temporary_auth_failure =>
+        log.log(System.Logger.Level.WARNING, s"xmpp: the server refused the login of ${account.address} " +
+          s"(${e.getSASLFailure.getSASLError}): check the account, and its password in the secrets file")
+        SmackLink.Ending.Refused
       case NonFatal(e) =>
         log.log(System.Logger.Level.WARNING, s"xmpp cannot connect: ${e.getClass.getSimpleName}: ${e.getMessage}")
-        false
+        SmackLink.Ending.Failed
     finally
       current = None
       firstTried.countDown()
@@ -149,6 +156,15 @@ final class SmackLink(account: XmppAccount, settings: LinkSettings = LinkSetting
 
 /** Reading and writing XMPP messages. */
 object SmackLink:
+
+  /** How a connection ended, which decides the wait before the next one. */
+  private enum Ending:
+    /** It logged in, and broke later. */
+    case Worked
+    /** It did not get as far as the login's end. */
+    case Failed
+    /** The server refused the login: trying again soon would not help, and could get Keryx blocked. */
+    case Refused
 
   private val NotConnected = Transient("not connected to the XMPP server", None)
 

@@ -9,8 +9,10 @@ import scala.jdk.CollectionConverters.*
 
 /** Enough of an XMPP server, without TLS, for one client to log in, send and receive.
  *  @param bounces    the error, as its type and condition, for messages to some addresses
- *  @param bounceFrom the sender such an error claims, if it is not the address itself */
-final class FakeXmppServer(bounces: Map[String, (String, String)] = Map.empty, bounceFrom: Option[String] = None):
+ *  @param bounceFrom the sender such an error claims, if it is not the address itself
+ *  @param refusal    the condition every login is refused with, if it is */
+final class FakeXmppServer(bounces: Map[String, (String, String)] = Map.empty, bounceFrom: Option[String] = None,
+                           refusal: Option[String] = None):
 
   private val listener = ServerSocket(0, 10, InetAddress.getLoopbackAddress)
   private val elements = ConcurrentLinkedQueue[String]()
@@ -88,7 +90,8 @@ final class FakeXmppServer(bounces: Map[String, (String, String)] = Map.empty, b
         s"<stream:features>$features</stream:features>")
     else if xml == "</stream:stream>" then write(socket, xml)
     else if xml.startsWith("<auth") then
-      write(socket, "<success xmlns='urn:ietf:params:xml:ns:xmpp-sasl'/>")
+      write(socket, refusal.fold("<success xmlns='urn:ietf:params:xml:ns:xmpp-sasl'/>")(c =>
+        s"<failure xmlns='urn:ietf:params:xml:ns:xmpp-sasl'><$c/></failure>"))
     else if xml.startsWith("<iq") && xml.contains("urn:ietf:params:xml:ns:xmpp-bind") then
       write(socket, s"<iq type='result' id='$id'><bind xmlns='urn:ietf:params:xml:ns:xmpp-bind'>" +
         "<jid>keryx@localhost/keryx</jid></bind></iq>")
@@ -100,4 +103,4 @@ final class FakeXmppServer(bounces: Map[String, (String, String)] = Map.empty, b
         write(socket, s"<message type='error' id='$id' from='$from' to='keryx@localhost/keryx'><error type='$kind'>" +
           s"<$condition xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error></message>")
       }
-    loggedIn || xml.startsWith("<auth")
+    loggedIn || (xml.startsWith("<auth") && refusal.isEmpty)
