@@ -15,8 +15,10 @@ import scala.jdk.CollectionConverters.*
  *  authenticated; `mcp` does not see `http`, so `app` passes the function that reads it.
  *  @param relay           the relay
  *  @param callerOf        whom a request was authenticated as
+ *  @param hasChannel      whether a user has an `mcp` channel in the configuration
  *  @param maxRequestBytes the largest request body accepted */
-final class McpEndpoint(relay: Relay, callerOf: HttpServletRequest => Option[Caller], maxRequestBytes: Int):
+final class McpEndpoint(relay: Relay, callerOf: HttpServletRequest => Option[Caller], hasChannel: UserAlias => Boolean,
+                        maxRequestBytes: Int):
 
   private val tools = McpTools(relay)
 
@@ -35,7 +37,10 @@ final class McpEndpoint(relay: Relay, callerOf: HttpServletRequest => Option[Cal
       .callHandler { (context, request) =>
         val caller = Option(context.get(McpEndpoint.CallerKey)).collect { case c: Caller => c }
         val args   = Option(request.arguments()).fold(Map.empty[String, Any])(_.asScala.toMap)
-        val answer = caller.fold(ToolAnswer("not authenticated", isError = true))(tools.call(spec.name, _, args))
+        val answer = caller match
+          case None                          => ToolAnswer("not authenticated", isError = true)
+          case Some(c) if !hasChannel(c.user) => ToolAnswer(s"${c.user.value} has no mcp channel", isError = true)
+          case Some(c)                       => tools.call(spec.name, c, args)
         McpSchema.CallToolResult.builder().addTextContent(answer.text).isError(answer.isError).build()
       }
       .build()

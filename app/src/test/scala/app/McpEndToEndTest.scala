@@ -30,8 +30,9 @@ class McpEndToEndTest extends AnyFlatSpec:
   private final class Running:
     val store    = MemoryStore()
     val relay    = EngineRelay(Router(directory, access), store, _ => true, CountingIds(), ManualClock())
-    val auth     = TokenAuth(Map(TokenAuth.sha256Hex("agent-token") -> Caller(agent.alias)))
-    val endpoint = McpEndpoint(relay, AuthFilter.caller, 64 * 1024)
+    val auth     = TokenAuth(Map(TokenAuth.sha256Hex("agent-token") -> Caller(agent.alias),
+                                 TokenAuth.sha256Hex("owner-token") -> Caller(owner.alias)))
+    val endpoint = McpEndpoint(relay, AuthFilter.caller, _ == agent.alias, 64 * 1024)
     val server   = HttpServer("127.0.0.1", 0, AuthFilter(auth, HttpLimits(engine.LimitSettings(), ManualClock(), _ => ())),
                               Seq(McpEndpoint.Path -> endpoint.servlet))
     server.start()
@@ -58,8 +59,8 @@ class McpEndToEndTest extends AnyFlatSpec:
       }
       (r.statusCode, result)
 
-    def call(tool: String, args: Map[String, Any]): (String, Boolean) =
-      val (status, result) = rpc("tools/call", Map("name" -> tool, "arguments" -> args))
+    def call(tool: String, args: Map[String, Any], token: String = "agent-token"): (String, Boolean) =
+      val (status, result) = rpc("tools/call", Map("name" -> tool, "arguments" -> args), Some(token))
       assert(status == 200)
       val r       = result.getOrElse(fail("no result"))
       val content = r("content").asInstanceOf[java.util.List[java.util.Map[String, Any]]].asScala
@@ -94,6 +95,12 @@ class McpEndToEndTest extends AnyFlatSpec:
     assert(r.store.all.map(d => (d.envelope.sender, d.recipient, d.envelope.body.asText)) ==
              Seq((agent.alias, owner.alias, "hello")))
     assert(r.call("send", Map("to" -> "ghost", "text" -> "x")) == (RouteError.UnknownRecipientText, true))
+  }
+
+  it should "serve only a user with an mcp channel (F_0071)" in withServer { r =>
+    for (tool, args) <- Seq("send" -> Map("to" -> "agent", "text" -> "x"), "recipients" -> Map.empty[String, Any]) do
+      assert(r.call(tool, args, token = "owner-token") == ("owner has no mcp channel", true))
+    assert(r.store.all.isEmpty)
   }
 
   it should "read and acknowledge the caller's mailbox" in withServer { r =>

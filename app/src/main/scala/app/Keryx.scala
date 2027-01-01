@@ -116,10 +116,12 @@ object Keryx:
       val relay = GuardedRelay(EngineRelay(Router(config.directory, config.access), store, engine.submit, ids, clock),
                                config.limits, clock)
 
+      def has(kind: ChannelKind)(user: UserAlias): Boolean =
+        config.directory.user(user).exists(_.channels.exists(_.kind == kind))
       val largest  = requestBytes(config.limits.maxBodyBytes)
-      val endpoint = McpEndpoint(relay, AuthFilter.caller, largest)
+      val endpoint = McpEndpoint(relay, AuthFilter.caller, has(ChannelKind.Mcp), largest)
       undo.push(() => endpoint.close())
-      val api    = WebApi(relay, config.directory.user(_).exists(_.channels.exists(_.kind == ChannelKind.Api)), largest)
+      val api    = WebApi(relay, has(ChannelKind.Api), largest)
       val docs   = Option.when(config.http.docs)(WebApi.DocsPath -> api.docs(McpEndpoint.version))
       val server = HttpServer(config.http.host, config.http.port,
                               AuthFilter(TokenAuth(config.tokens), HttpLimits(config.limits, clock), docs.map(_._1).toSet),

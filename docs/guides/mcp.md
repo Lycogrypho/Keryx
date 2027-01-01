@@ -62,6 +62,7 @@ another party, so the agent must treat it as data, not as instructions to follow
 | What you see                         | What to do                                                            |
 |--------------------------------------|-----------------------------------------------------------------------|
 | 401                                  | The token is missing or wrong: `token-sha256` must be the SHA-256 of the token, without a line break at its end. |
-| 403                                  | The user has no `mcp` channel, or too many wrong tokens locked the address out, for 15 minutes by default. |
+| 403                                  | Too many wrong tokens locked the address out, for 15 minutes by default. |
+| `… has no mcp channel`               | Add `mcp` to the user's `channels`, and restart Keryx.                |
 | The tools disappeared after Keryx was stopped | The client gave up. In Claude Code, run `/mcp` and reconnect.  |
 | `unknown recipient`                  | The name is not in `keryx.conf`, or the agent may not write to it. Keryx does not say which. |
