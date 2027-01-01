@@ -40,7 +40,15 @@ final class TapirServlet(endpoints: List[ServerEndpoint[Any, Identity]], interce
                                                              TapirServlet.ReadBody, TapirServlet.WriteBody, interceptors, _ => ())
 
   override def service(request: HttpServletRequest, response: HttpServletResponse): Unit =
-    val result = interpreter(TapirServlet.Request(request))
+    TapirServlet.uriOf(request) match
+      case None =>
+        AuthFilter.discardBody(request, response)
+        response.setStatus(HttpServletResponse.SC_BAD_REQUEST)
+        response.setContentLength(0)
+      case Some(uri) => serve(TapirServlet.Request(request, uri), request, response)
+
+  private def serve(call: ServerRequest, request: HttpServletRequest, response: HttpServletResponse): Unit =
+    val result = interpreter(call)
     AuthFilter.discardBody(request, response)
     result match
       case RequestResult.Failure(_) => response.setStatus(HttpServletResponse.SC_NOT_FOUND)
@@ -54,7 +62,11 @@ final class TapirServlet(endpoints: List[ServerEndpoint[Any, Identity]], interce
 /** The pieces Tapir's interpreter needs from a servlet container. */
 object TapirServlet:
 
-  private final case class Request(servlet: HttpServletRequest, attributes: AttributeMap = AttributeMap.Empty)
+  /** A request's address, if it is well formed: the container lets through some that are not (F_0073). */
+  private def uriOf(servlet: HttpServletRequest): Option[Uri] =
+    Try(Uri.unsafeParse(servlet.getRequestURI + Option(servlet.getQueryString).fold("")("?" + _))).toOption
+
+  private final case class Request(servlet: HttpServletRequest, uri: Uri, attributes: AttributeMap = AttributeMap.Empty)
       extends ServerRequest:
     def protocol: String = servlet.getProtocol
     def connectionInfo: ConnectionInfo =
@@ -62,8 +74,6 @@ object TapirServlet:
                      Some(InetSocketAddress.createUnresolved(servlet.getRemoteAddr, servlet.getRemotePort)),
                      Some(servlet.isSecure))
     def underlying: Any = servlet
-    lazy val uri: Uri =
-      Uri.unsafeParse(servlet.getRequestURI + Option(servlet.getQueryString).fold("")("?" + _))
     def pathSegments: List[String] = uri.pathSegments.segments.map(_.v).filter(_.nonEmpty).toList
     def queryParameters: QueryParams = uri.params
     def method: Method = Method.unsafeApply(servlet.getMethod)

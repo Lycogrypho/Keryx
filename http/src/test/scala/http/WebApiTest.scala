@@ -68,6 +68,17 @@ class WebApiTest extends AnyFlatSpec:
         Iterator.continually(Try(in.readLine).getOrElse(null)).takeWhile(_ != null).toSeq
       finally socket.close()
 
+    /** Sends a request line no client library would, and gives every line received. */
+    def raw(line: String): Seq[String] =
+      val socket = Socket("127.0.0.1", port)
+      try
+        socket.setSoTimeout(5000)
+        socket.getOutputStream.write(
+          s"$line HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer all\r\nConnection: close\r\n\r\n".getBytes(UTF_8))
+        val in = BufferedReader(InputStreamReader(socket.getInputStream, UTF_8))
+        Iterator.continually(Try(in.readLine).getOrElse(null)).takeWhile(_ != null).toSeq
+      finally socket.close()
+
     def apply(method: String, path: String, body: String = "", token: Option[String] = Some("all"),
               chunked: Boolean = false): (Int, String) =
       val publisher =
@@ -119,6 +130,17 @@ class WebApiTest extends AnyFlatSpec:
       val long = s"""{"to":"agent","text":"${"x" * 1000}"}"""
       for (status, body) <- Seq(call("POST", Messages, long), call("POST", Messages, long, chunked = true)) do
         assert(status == 413 && body.startsWith("""{"error":"""") && body.contains("1000 bytes"), body)
+      assert(relay.sent.isEmpty)
+    }
+  }
+
+  it should "answer 400 to a request that cannot be read, as a fault of the caller (F_0073)" in {
+    val relay = FakeRelay()
+    serving(relay) { call =>
+      assert(call("POST", Messages, s"""{"to":${"[" * 900}""")._1 == 400)
+      for query <- Seq("max=%zz", "max=5&x=%", "max=%FF") do
+        val answer = call.raw(s"GET /api/v1/mailbox?$query")
+        assert(answer.headOption.exists(_.contains(" 400")) && !answer.exists(_.contains("<html>")), s"$query: $answer")
       assert(relay.sent.isEmpty)
     }
   }
