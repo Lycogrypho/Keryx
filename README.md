@@ -3,22 +3,23 @@
 # Keryx
 
 Keryx relays short text messages between the people and programs you configure. People write on
-Telegram or XMPP; programs, such as an LLM agent, connect over MCP. Keryx delivers each message on the
+Telegram or XMPP; programs connect over MCP, as an LLM agent does, or over a web API. Keryx delivers each message on the
 recipient's preferred channel, retries when a channel is down, and tells the sender the outcome.
 
 The name is the Greek κῆρυξ, "herald".
 
 ## Status
 
-Keryx is in early development and has no release yet. It supports three channels:
+Keryx is in early development and has no release yet. It supports four channels:
 
 | Channel  | How Keryx delivers                      | How a user writes to Keryx                     |
 |----------|-----------------------------------------|------------------------------------------------|
 | Telegram | Keryx sends the message to the user     | A bot, with the commands `/to`, `/who`, `/help` |
 | XMPP     | Keryx sends the message to the user     | A chat with Keryx's account, with the same commands |
 | MCP      | The client reads its mailbox when it polls | Streamable HTTP at `/mcp`, with a bearer token |
+| Web API  | The program reads its mailbox when it polls | JSON over HTTP at `/api/v1`, with a bearer token |
 
-Signal, an HTTP API and a web interface are planned.
+Signal and a web interface are planned.
 
 ## Requirements
 
@@ -40,18 +41,20 @@ The runnable jar is `target/out/jvm/scala-3.10.1/keryx-app/keryx.jar`.
    `secrets.conf` holds the bot token: make it readable by its owner only. Without a `telegram`
    section, Keryx needs no secrets file.
 2. In `keryx.conf`, list the users under `users`. Give each user its channels in order of
-   preference: `telegram:<numeric Telegram user ID>`, `xmpp:<address>` or `mcp`.
+   preference: `telegram:<numeric Telegram user ID>`, `xmpp:<address>`, `mcp` or `api`.
 3. Set who may write to whom: `access.default` for everyone, `may-write` for one user. `["*"]`
    allows every user and group; `[]` allows none. To send one message to several users, define a
    group under `groups`, such as `team = ["anna", "owner"]`. A group's name in a list allows the
    group and each of its members.
-4. Give each MCP user a token. Choose a long random string for the MCP client, and put its
+4. Give each `mcp` or `api` user a token. Choose a long random string for the client, and put its
    SHA-256, in lower-case hex, in the user's `token-sha256`. Keryx never stores the token itself.
    ```
    printf '%s' 'the-token' | sha256sum
    ```
+   Optionally, limit the token with `token-scope`: `"send"` only sends and lists the recipients,
+   `"read"` only reads and acknowledges the mailbox.
 5. Optionally, name a user as `admin`. Keryx tells that user when Telegram or XMPP stops working and
-   when it works again, over the user's other channels: give the admin at least two, or `mcp`.
+   when it works again, over the user's other channels: give the admin at least two, or `mcp` or `api`.
 6. Check the configuration. Keryx lists every error, or prints the number of users, the
    groups and who may write to whom.
    ```
@@ -95,6 +98,37 @@ claude mcp add --transport http keryx http://127.0.0.1:8080/mcp --header "Author
 
 An item stays in the mailbox until it is acknowledged, so a client that stops halfway reads it
 again. An item that answers a message has `in_reply_to`, the short ID of that message.
+
+## Use the web API
+
+A program without MCP sends and receives with plain HTTP requests. Its user needs the channel `api` and a
+token. Every request carries the header `Authorization: Bearer <token>`.
+
+```
+curl -H "Authorization: Bearer <token>" -d '{"to": "anna", "text": "The backup is done"}' http://127.0.0.1:8080/api/v1/messages
+```
+
+| Request                    | What it does                                                            |
+|----------------------------|-------------------------------------------------------------------------|
+| `POST /api/v1/messages`    | Sends `text` to the user or group `to`. Optional: `via`, `reply_to`. Answers 202 with the message's `id`; the outcome arrives later in the mailbox. |
+| `GET /api/v1/recipients`   | Lists the users and groups you may write to.                            |
+| `GET /api/v1/mailbox?max=` | Returns unacknowledged messages and statuses, oldest first: 20 by default, at most 100. `more` says whether others wait. |
+| `POST /api/v1/mailbox/ack` | Removes the items whose IDs are in `ids` from the mailbox.              |
+
+A user with both `mcp` and `api` has two separate mailboxes. An outcome goes to the one of the channel the
+message was sent from.
+
+| Status | Meaning                                                                         |
+|--------|---------------------------------------------------------------------------------|
+| 400    | The request is malformed, or has an unknown field                               |
+| 401    | The token is missing or wrong                                                   |
+| 403    | The user has no `api` channel, the token's scope does not cover the request, or the address is locked out |
+| 413    | The request is too long                                                         |
+| 422    | Keryx did not accept the message; the answer says why                           |
+| 429    | Too many requests from this address                                             |
+
+With `http { docs = true }` Keryx serves the full reference at `/docs/`, where you can also try the requests,
+and its OpenAPI description at `/docs/docs.yaml`. Both are open to anyone who can reach the port.
 
 ## Serve other machines
 

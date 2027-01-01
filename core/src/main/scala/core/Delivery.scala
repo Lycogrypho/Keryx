@@ -17,16 +17,17 @@ enum DeliveryState:
   /** Accepted by the channel's network.
    *  @param channel the channel */
   case Delivered(channel: ChannelKind)
-  /** Put in the recipient's mailbox. */
-  case Stored
+  /** Put in the recipient's mailbox.
+   *  @param channel the pull channel whose mailbox it is */
+  case Stored(channel: ChannelKind)
   /** Given up.
    *  @param reason why, as told to the sender */
   case Failed(reason: String)
 
   /** Whether nothing more will happen to this delivery. */
   def isFinal: Boolean = this match
-    case Delivered(_) | Stored | Failed(_) => true
-    case _                                 => false
+    case Delivered(_) | Stored(_) | Failed(_) => true
+    case _                                    => false
 
 /** What one attempt on one channel produced (DN7). */
 enum DeliveryOutcome:

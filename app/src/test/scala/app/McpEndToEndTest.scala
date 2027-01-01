@@ -30,8 +30,8 @@ class McpEndToEndTest extends AnyFlatSpec:
   private final class Running:
     val store    = MemoryStore()
     val relay    = EngineRelay(Router(directory, access), store, _ => true, CountingIds(), ManualClock())
-    val auth     = TokenAuth(Map(TokenAuth.sha256Hex("agent-token") -> agent.alias))
-    val endpoint = McpEndpoint(relay, AuthFilter.user, 64 * 1024)
+    val auth     = TokenAuth(Map(TokenAuth.sha256Hex("agent-token") -> Caller(agent.alias)))
+    val endpoint = McpEndpoint(relay, AuthFilter.caller, 64 * 1024)
     val server   = HttpServer("127.0.0.1", 0, AuthFilter(auth, HttpLimits(engine.LimitSettings(), ManualClock(), _ => ())),
                               Seq(McpEndpoint.Path -> endpoint.servlet))
     server.start()
@@ -98,10 +98,10 @@ class McpEndToEndTest extends AnyFlatSpec:
 
   it should "read and acknowledge the caller's mailbox" in withServer { r =>
     r.relay.send(owner.alias, ChannelKind.Telegram, "agent", None, "for you")
-    r.store.all.foreach(d => r.store.update(d.id, DeliveryState.Stored))
+    r.store.all.foreach(d => r.store.update(d.id, DeliveryState.Stored(ChannelKind.Mcp)))
     val (text, isError) = r.call("mailbox", Map.empty)
     assert(!isError)
     assert(text.contains("\"for you\""))
     assert(r.call("ack", Map("ids" -> Seq(CountingIds.id(1).value))) == ("acknowledged 1", false))
-    assert(r.relay.mailbox(agent.alias, 10).isEmpty)
+    assert(r.relay.mailbox(agent.alias, ChannelKind.Mcp, 10).isEmpty)
   }

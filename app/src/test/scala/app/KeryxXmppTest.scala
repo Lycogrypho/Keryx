@@ -60,7 +60,8 @@ class KeryxXmppTest extends AnyFlatSpec:
       assert(link.sent == Seq("owner@example.org" -> s"$short agent: ready?"))
 
       link.receive(IncomingChat("owner@example.org", "yes", Some("m1")))
-      assert(link.sent.last._2.matches("keryx: accepted #[0-9a-f]{4} for agent"))
+      // Not always the last: the message's status may overtake it.
+      assert(link.sent.exists(_._2.matches("keryx: accepted #[0-9a-f]{4} for agent")))
       assert(eventually()(agent.call("mailbox", Map.empty)._1.contains(s"\"in_reply_to\":\"$short\"")))
       assert(!link.stopped)
     finally keryx.stop()

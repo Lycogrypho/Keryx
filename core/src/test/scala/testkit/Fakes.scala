@@ -102,12 +102,12 @@ final class MemoryStore extends MessageStore:
     rows.values.collect { case Row(id, _, _, DeliveryState.Deferred(t), _, _, _) if !now.isBefore(t) => id }.toSeq
   }
 
-  private def stored(owner: UserAlias): Seq[Row] =
-    rows.values.filter(r => r.recipient == owner && r.state == DeliveryState.Stored && !r.acknowledged).toSeq
+  private def stored(owner: UserAlias, channel: ChannelKind): Seq[Row] =
+    rows.values.filter(r => r.recipient == owner && r.state == DeliveryState.Stored(channel) && !r.acknowledged).toSeq
       .sortBy(r => (messages(r.messageId).received.epochMilli, r.id.value))
 
-  def mailbox(owner: UserAlias, max: Int): Seq[MailboxItem] = synchronized {
-    stored(owner).take(max).map { r =>
+  def mailbox(owner: UserAlias, channel: ChannelKind, max: Int): Seq[MailboxItem] = synchronized {
+    stored(owner, channel).take(max).map { r =>
       val e = messages(r.messageId)
       MailboxItem(e.id, e.sender, false, e.origin, e.received, e.kind, e.body, e.inReplyTo)
     }
@@ -124,14 +124,14 @@ final class MemoryStore extends MessageStore:
     rows.values.exists(r => r.recipient == recipient && r.messageId == id && messages(id).kind == MessageKind.Message)
   }
 
-  def acknowledge(owner: UserAlias, ids: Seq[MessageId]): Int = synchronized {
-    val hit = stored(owner).filter(r => ids.contains(r.messageId))
+  def acknowledge(owner: UserAlias, channel: ChannelKind, ids: Seq[MessageId]): Int = synchronized {
+    val hit = stored(owner, channel).filter(r => ids.contains(r.messageId))
     hit.foreach(r => rows(r.id) = r.copy(acknowledged = true))
     hit.size
   }
 
-  def mailboxUsage(owner: UserAlias): MailboxUsage = synchronized {
-    val items = stored(owner)
+  def mailboxUsage(owner: UserAlias, channel: ChannelKind): MailboxUsage = synchronized {
+    val items = stored(owner, channel)
     MailboxUsage(items.size, items.map(r => messages(r.messageId).body.size.toLong).sum)
   }
 

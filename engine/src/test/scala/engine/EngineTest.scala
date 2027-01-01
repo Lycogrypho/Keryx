@@ -50,9 +50,9 @@ class EngineTest extends AnyFlatSpec:
     val relay = EngineRelay(router, store, _ => true, CountingIds(), ManualClock())
     assert(relay.recipients(agent.alias) == Seq(agent.alias, owner.alias))
     relay.send(owner.alias, ChannelKind.Telegram, "agent", None, "hi")
-    store.all.foreach(r => store.update(r.id, DeliveryState.Stored))
-    assert(relay.mailbox(agent.alias, 10).map(_.body.asText) == Seq("hi"))
-    assert(relay.acknowledge(agent.alias, Seq(CountingIds.id(1))) == 1)
+    store.all.foreach(r => store.update(r.id, DeliveryState.Stored(ChannelKind.Mcp)))
+    assert(relay.mailbox(agent.alias, ChannelKind.Mcp, 10).map(_.body.asText) == Seq("hi"))
+    assert(relay.acknowledge(agent.alias, ChannelKind.Mcp, Seq(CountingIds.id(1))) == 1)
   }
 
   "a message to a group" should "be one message with a delivery per other member, all stored before any is submitted" in {
@@ -171,7 +171,7 @@ class EngineTest extends AnyFlatSpec:
       val start = r.clock.now()
       val d     = accepted(memory, 100)
       assert(r.engine.submit(d))
-      eventually(memory.mailbox(agent.alias, 10).exists(_.body.asText.startsWith("#0064 not delivered yet to owner")))
+      eventually(memory.mailbox(agent.alias, ChannelKind.Mcp, 10).exists(_.body.asText.startsWith("#0064 not delivered yet to owner")))
       assert(memory.delivery(d).map(x => (x.state, x.deadline)).contains(
         (DeliveryState.Deferred(start + r.settings.retryInterval), Some(start + r.settings.retryTtl))))
       r.clock.advance(r.settings.retryInterval)

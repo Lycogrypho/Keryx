@@ -66,7 +66,7 @@ class OutageNoticesTest extends AnyFlatSpec:
     val f = Fixture(ChannelIdentity(ChannelKind.Mcp, "admin"))(down)()
     f.toPhone()
     f.tick()
-    val items = f.store.mailbox(f.admin.alias, 10)
+    val items = f.store.mailbox(f.admin.alias, ChannelKind.Mcp, 10)
     assert(items.map(i => (i.kind, i.channel)) == Seq((MessageKind.Status, ChannelKind.Telegram)))
     assert(items.head.body.asText.startsWith("telegram is not working as of "))
   }
@@ -116,6 +116,6 @@ class OutageNoticesTest extends AnyFlatSpec:
     f.toPhone()
     f.tick() // XMPP fails on Telegram's notice, which goes on to the mailbox
     f.tick()
-    assert(f.store.mailbox(f.admin.alias, 10).map(_.channel).toSet == Set(ChannelKind.Telegram, ChannelKind.Xmpp))
+    assert(f.store.mailbox(f.admin.alias, ChannelKind.Mcp, 10).map(_.channel).toSet == Set(ChannelKind.Telegram, ChannelKind.Xmpp))
     assert(f.texts.size == 2, f.texts)
   }

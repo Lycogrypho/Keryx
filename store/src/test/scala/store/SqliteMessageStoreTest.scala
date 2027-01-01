@@ -38,8 +38,8 @@ class SqliteMessageStoreTest extends AnyFlatSpec with BeforeAndAfter:
     Envelope(id(n), owner, ChannelKind.Telegram, to, None, MessageKind.Message, Body.text(text), None, at(received))
 
   "opening a store" should "create the schema once, and not re-apply it on reopen" in {
-    withStore(s => assert(s.schemaVersion == 4))
-    withStore(s => assert(s.schemaVersion == 4))
+    withStore(s => assert(s.schemaVersion == 5))
+    withStore(s => assert(s.schemaVersion == 5))
   }
 
   it should "upgrade a version 1 database, keeping its messages" in {
@@ -54,8 +54,8 @@ class SqliteMessageStoreTest extends AnyFlatSpec with BeforeAndAfter:
       (v1.toSeq ++ rows).foreach(st.executeUpdate)
     finally conn.close()
     withStore { s =>
-      assert(s.schemaVersion == 4)
-      assert(s.mailbox(agent, 10).map(i => (i.body.asText, i.inReplyTo)) == Seq(("hi", None)))
+      assert(s.schemaVersion == 5)
+      assert(s.mailbox(agent, ChannelKind.Mcp, 10).map(i => (i.body.asText, i.inReplyTo)) == Seq(("hi", None)))
       assert(s.received(agent, id(1)))
     }
   }
@@ -67,11 +67,11 @@ class SqliteMessageStoreTest extends AnyFlatSpec with BeforeAndAfter:
     withStore(_.accept(envelope(1), agent))
     raw(_.executeUpdate("INSERT INTO schema_version VALUES (99)"))
     val refused = intercept[IllegalStateException](withStore(_ => ()))
-    assert(refused.getMessage.contains("version 99") && refused.getMessage.contains("up to 4"), refused.getMessage)
+    assert(refused.getMessage.contains("version 99") && refused.getMessage.contains("up to 5"), refused.getMessage)
     assert(raw { st =>
       val rs = st.executeQuery("SELECT COUNT(*), MAX(version) FROM schema_version")
       (rs.getInt(1), rs.getInt(2))
-    } == (5, 99))
+    } == (6, 99))
   }
 
   it should "turn on write-ahead logging" in {
@@ -90,9 +90,9 @@ class SqliteMessageStoreTest extends AnyFlatSpec with BeforeAndAfter:
 
   it should "start in the state it is given (F_0047)" in {
     withStore { s =>
-      val d = s.accept(envelope(5), agent, DeliveryState.Stored)
-      assert(s.delivery(d).map(_.state).contains(DeliveryState.Stored))
-      assert(s.mailbox(agent, 10).map(_.id) == Seq(envelope(5).id))
+      val d = s.accept(envelope(5), agent, DeliveryState.Stored(ChannelKind.Mcp))
+      assert(s.delivery(d).map(_.state).contains(DeliveryState.Stored(ChannelKind.Mcp)))
+      assert(s.mailbox(agent, ChannelKind.Mcp, 10).map(_.id) == Seq(envelope(5).id))
     }
   }
 
@@ -104,7 +104,7 @@ class SqliteMessageStoreTest extends AnyFlatSpec with BeforeAndAfter:
   "every delivery state" should "round-trip, with the deadline" in {
     val states = Seq(DeliveryState.Accepted, DeliveryState.Attempting(ChannelKind.Telegram, 3),
                      DeliveryState.Deferred(at(5000)), DeliveryState.Delivered(ChannelKind.Telegram),
-                     DeliveryState.Stored, DeliveryState.Failed("no channel left"))
+                     DeliveryState.Stored(ChannelKind.Mcp), DeliveryState.Failed("no channel left"))
     withStore { s =>
       for (state, n) <- states.zipWithIndex do
         val d = s.accept(envelope(10 + n), agent)
@@ -171,13 +171,25 @@ class SqliteMessageStoreTest extends AnyFlatSpec with BeforeAndAfter:
       val third  = s.accept(envelope(32, received = 3000), agent)
       val other  = s.accept(envelope(33, to = owner), owner)
       val notYet = s.accept(envelope(34), agent)
-      Seq(first, second, third, other).foreach(s.update(_, DeliveryState.Stored))
-      assert(s.mailbox(agent, 10).map(_.id) == Seq(id(30), id(31), id(32)))
-      assert(s.mailbox(agent, 2).map(_.id) == Seq(id(30), id(31)))
-      val item = s.mailbox(agent, 1).head
+      Seq(first, second, third, other).foreach(s.update(_, DeliveryState.Stored(ChannelKind.Mcp)))
+      assert(s.mailbox(agent, ChannelKind.Mcp, 10).map(_.id) == Seq(id(30), id(31), id(32)))
+      assert(s.mailbox(agent, ChannelKind.Mcp, 2).map(_.id) == Seq(id(30), id(31)))
+      val item = s.mailbox(agent, ChannelKind.Mcp, 1).head
       assert(item == MailboxItem(id(30), owner, false, ChannelKind.Telegram, at(1000), MessageKind.Message, Body.text("hello")))
-      assert(s.mailbox(owner, 10).map(_.id) == Seq(id(33)))
+      assert(s.mailbox(owner, ChannelKind.Mcp, 10).map(_.id) == Seq(id(33)))
       assert(notYet.value > 0)
+    }
+  }
+
+  it should "be one per channel, each with its own items, usage and acknowledgements (F_0038)" in {
+    withStore { s =>
+      s.update(s.accept(envelope(35), agent), DeliveryState.Stored(ChannelKind.Mcp))
+      s.update(s.accept(envelope(36), agent), DeliveryState.Stored(ChannelKind.Api))
+      assert(s.mailbox(agent, ChannelKind.Mcp, 10).map(_.id) == Seq(id(35)))
+      assert(s.mailbox(agent, ChannelKind.Api, 10).map(_.id) == Seq(id(36)))
+      assert(s.acknowledge(agent, ChannelKind.Api, Seq(id(35), id(36))) == 1)
+      assert(s.mailboxUsage(agent, ChannelKind.Api).items == 0)
+      assert(s.mailboxUsage(agent, ChannelKind.Mcp).items == 1)
     }
   }
 
@@ -185,11 +197,11 @@ class SqliteMessageStoreTest extends AnyFlatSpec with BeforeAndAfter:
     withStore { s =>
       val mine   = s.accept(envelope(40), agent)
       val theirs = s.accept(envelope(41, to = owner), owner)
-      Seq(mine, theirs).foreach(s.update(_, DeliveryState.Stored))
-      assert(s.acknowledge(agent, Seq(id(40), id(41), id(99))) == 1)
-      assert(s.mailbox(agent, 10).isEmpty)
-      assert(s.mailbox(owner, 10).map(_.id) == Seq(id(41)))
-      assert(s.acknowledge(agent, Seq(id(40))) == 0)
+      Seq(mine, theirs).foreach(s.update(_, DeliveryState.Stored(ChannelKind.Mcp)))
+      assert(s.acknowledge(agent, ChannelKind.Mcp, Seq(id(40), id(41), id(99))) == 1)
+      assert(s.mailbox(agent, ChannelKind.Mcp, 10).isEmpty)
+      assert(s.mailbox(owner, ChannelKind.Mcp, 10).map(_.id) == Seq(id(41)))
+      assert(s.acknowledge(agent, ChannelKind.Mcp, Seq(id(40))) == 0)
     }
   }
 
@@ -197,18 +209,18 @@ class SqliteMessageStoreTest extends AnyFlatSpec with BeforeAndAfter:
     withStore { s =>
       val a = s.accept(envelope(50, text = "abc"), agent)
       val b = s.accept(envelope(51, text = "κῆ"), agent)
-      Seq(a, b).foreach(s.update(_, DeliveryState.Stored))
-      assert(s.mailboxUsage(agent) == MailboxUsage(2, 3 + "κῆ".getBytes("UTF-8").length))
-      s.acknowledge(agent, Seq(id(50)))
-      assert(s.mailboxUsage(agent) == MailboxUsage(1, "κῆ".getBytes("UTF-8").length))
-      assert(s.mailboxUsage(owner) == MailboxUsage(0, 0))
+      Seq(a, b).foreach(s.update(_, DeliveryState.Stored(ChannelKind.Mcp)))
+      assert(s.mailboxUsage(agent, ChannelKind.Mcp) == MailboxUsage(2, 3 + "κῆ".getBytes("UTF-8").length))
+      s.acknowledge(agent, ChannelKind.Mcp, Seq(id(50)))
+      assert(s.mailboxUsage(agent, ChannelKind.Mcp) == MailboxUsage(1, "κῆ".getBytes("UTF-8").length))
+      assert(s.mailboxUsage(owner, ChannelKind.Mcp) == MailboxUsage(0, 0))
     }
   }
 
   it should "say which message an item answers" in {
     withStore { s =>
-      s.update(s.accept(envelope(52).copy(inReplyTo = Some(id(51))), agent), DeliveryState.Stored)
-      assert(s.mailbox(agent, 1).map(_.inReplyTo) == Seq(Some(id(51))))
+      s.update(s.accept(envelope(52).copy(inReplyTo = Some(id(51))), agent), DeliveryState.Stored(ChannelKind.Mcp))
+      assert(s.mailbox(agent, ChannelKind.Mcp, 1).map(_.inReplyTo) == Seq(Some(id(51))))
     }
   }
 
@@ -236,8 +248,8 @@ class SqliteMessageStoreTest extends AnyFlatSpec with BeforeAndAfter:
 
   "a received message" should "be known to its recipient only, also once acknowledged" in {
     withStore { s =>
-      s.update(s.accept(envelope(72), agent), DeliveryState.Stored)
-      s.acknowledge(agent, Seq(id(72)))
+      s.update(s.accept(envelope(72), agent), DeliveryState.Stored(ChannelKind.Mcp))
+      s.acknowledge(agent, ChannelKind.Mcp, Seq(id(72)))
       assert(s.received(agent, id(72)))
       assert(!s.received(owner, id(72)))
       assert(!s.received(agent, id(73)))
@@ -265,9 +277,9 @@ class SqliteMessageStoreTest extends AnyFlatSpec with BeforeAndAfter:
       assert(d1 != d2)
       assert(s.delivery(d2).map(_.recipient).contains(owner))
       s.accept(envelope(61), agent)
-      s.update(d2, DeliveryState.Stored)
+      s.update(d2, DeliveryState.Stored(ChannelKind.Mcp))
       assert(s.deliveriesOf(e.id).map(r => (r.id, r.recipient, r.state)) ==
-        Seq((d1, agent, DeliveryState.Accepted), (d2, owner, DeliveryState.Stored)))
+        Seq((d1, agent, DeliveryState.Accepted), (d2, owner, DeliveryState.Stored(ChannelKind.Mcp))))
       assert(s.deliveriesOf(id(62)).isEmpty)
     }
   }

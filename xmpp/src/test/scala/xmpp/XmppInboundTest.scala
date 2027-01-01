@@ -30,8 +30,8 @@ class XmppInboundTest extends AnyFlatSpec:
       Option.when(channel == ChannelKind.Xmpp && ref == "m7")(Original(CountingIds.id(7), agent))
     def recipients(sender: UserAlias): Seq[UserAlias] = Seq(agent)
     def groups(sender: UserAlias): Seq[UserAlias] = Nil
-    def mailbox(who: UserAlias, max: Int): Seq[MailboxItem] = Nil
-    def acknowledge(who: UserAlias, ids: Seq[MessageId]): Int = 0
+    def mailbox(who: UserAlias, channel: ChannelKind, max: Int): Seq[MailboxItem] = Nil
+    def acknowledge(who: UserAlias, channel: ChannelKind, ids: Seq[MessageId]): Int = 0
 
   "a known address" should "have its /to relayed, and get the answer" in {
     val f = Fixture()

@@ -57,7 +57,7 @@ class ConfigLoaderTest extends AnyFlatSpec:
 
   it should "map token hashes to users" in {
     val c = loaded(valid)
-    assert(c.tokens == Map(ownerToken -> alias("owner"), agentToken -> alias("agent")))
+    assert(c.tokens == Map(ownerToken -> Caller(alias("owner")), agentToken -> Caller(alias("agent"))))
   }
 
   it should "take defaults for HTTP, the store and the secrets file, relative to the file's directory" in {
@@ -109,6 +109,11 @@ class ConfigLoaderTest extends AnyFlatSpec:
     assert(es.exists(e => e.contains("0.0.0.0") && e.contains("http.tls") && e.contains("http.allow-plaintext")), es)
     assert(loaded(withHttp("""host = "0.0.0.0", allow-plaintext = true""")).http == HttpSettings("0.0.0.0", 8080))
     assert(loaded(withHttp("host = localhost")).http == HttpSettings("localhost", 8080))
+  }
+
+  it should "serve the API's documentation only when asked to" in {
+    assert(!loaded(valid).http.docs)
+    assert(loaded(withHttp("docs = true")).http == HttpSettings("127.0.0.1", 8080, docs = true))
   }
 
   it should "refuse a tls section without its two keys, or with an unknown one" in {
@@ -286,6 +291,19 @@ class ConfigLoaderTest extends AnyFlatSpec:
       val secrets = FileSecretStore.load(copy).fold(es => fail(es.mkString), identity)
       assert(ConfigLoader.missingSecrets(config, secrets).isEmpty)
     finally Files.deleteIfExists(copy)
+  }
+
+  "an api channel" should "need a token, which may have a scope, and take no address (F_0038)" in {
+    def script(rest: String) = withUser(s"""script { channels = ["api"]$rest }""")
+    val token = s""", token-sha256 = "$agentToken""""
+    val c     = loaded(script(s"""$token, token-scope = "send""""))
+    assert(c.directory.user(alias("script")).map(_.channels).contains(List(ChannelIdentity(ChannelKind.Api, "script"))))
+    assert(c.tokens.get(agentToken).contains(Caller(alias("script"), Some(TokenScope.Send))))
+    assert(errors(script("")).exists(_.contains("an api channel needs token-sha256")))
+    assert(errors(script(s"""$token, token-scope = "all"""")).exists(_.contains("known: send, read")))
+    assert(errors(withUser("""a { channels = ["telegram:7"], token-scope = "send" }"""))
+      .exists(_.contains("token-scope needs token-sha256")))
+    assert(errors(withUser(s"""a { channels = ["api:x"]$token }""")).exists(_.contains("write 'api'")))
   }
 
   "the largest message" should "leave room for its request, up to six times as long (F_0059)" in {

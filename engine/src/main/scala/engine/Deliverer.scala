@@ -71,7 +71,7 @@ final class Deliverer(store: MessageStore, directory: Directory, adapters: Map[C
                 val sent = Render.message(record.envelope, k, settings.maxParts)
                 s"delivered to ${record.recipient.value} via ${k.name}" +
                   (if sent.cut then s", cut to ${sent.parts.size} parts" else "")
-              case _                          => s"stored for ${record.recipient.value}"
+              case _                          => s"stored for ${record.recipient.value} via ${channel.kind.name}"
             finish(record, state, text)
           case Left(reason) =>
             if wantsIntermediate(record) then
@@ -90,15 +90,15 @@ final class Deliverer(store: MessageStore, directory: Directory, adapters: Map[C
 
   /** Puts the message in the recipient's mailbox, if it has room. */
   private def keep(record: DeliveryRecord, kind: ChannelKind): Either[String, DeliveryState] =
-    val outcome = if fits(record.recipient, record.envelope.body) then Sent() else Permanent("mailbox full")
+    val outcome = if fits(record.recipient, kind, record.envelope.body) then Sent() else Permanent("mailbox full")
     store.recordAttempt(record.id, Attempt(kind, 1, clock.now(), outcome))
     outcome match
-      case Sent(_)           => Right(DeliveryState.Stored)
+      case Sent(_)           => Right(DeliveryState.Stored(kind))
       case Permanent(reason) => Left(reason)
       case _                 => Left("mailbox unavailable")
 
-  private def fits(owner: UserAlias, body: Body): Boolean =
-    val usage = store.mailboxUsage(owner)
+  private def fits(owner: UserAlias, channel: ChannelKind, body: Body): Boolean =
+    val usage = store.mailboxUsage(owner, channel)
     usage.items < settings.mailboxMaxItems && usage.bytes + body.size <= settings.mailboxMaxBytes
 
   /** Sends over a push channel, part by part. The parts this channel took in an earlier round are
@@ -183,7 +183,7 @@ final class Deliverer(store: MessageStore, directory: Directory, adapters: Map[C
   /** How a message to a group ended, naming no member (DN5). */
   private def summary(envelope: Envelope, all: Seq[DeliveryRecord]): String =
     val states  = all.map(_.state)
-    val reached = states.count { case DeliveryState.Delivered(_) | DeliveryState.Stored => true; case _ => false }
+    val reached = states.count { case DeliveryState.Delivered(_) | DeliveryState.Stored(_) => true; case _ => false }
     val cuts    = states.collect { case DeliveryState.Delivered(k) => k }.distinct
       .map(k => k -> Render.message(envelope, k, settings.maxParts))
       .collect { case (k, sent) if sent.cut => s", cut to ${sent.parts.size} parts on ${k.name}" }
@@ -210,10 +210,10 @@ final class Deliverer(store: MessageStore, directory: Directory, adapters: Map[C
           envelope.origin.mode match
             case ChannelMode.Pull =>
               val body = Body.text(status)
-              if fits(sender.alias, body) then
+              if fits(sender.alias, envelope.origin, body) then
                 val note = Envelope(ids.next(), envelope.to, envelope.origin, sender.alias, None, MessageKind.Status,
                                     body, None, clock.now())
-                store.accept(note, sender.alias, DeliveryState.Stored)
+                store.accept(note, sender.alias, DeliveryState.Stored(envelope.origin))
               else log.log(System.Logger.Level.WARNING, s"status dropped, mailbox of ${sender.alias.value} full")
             case ChannelMode.Push =>
               for

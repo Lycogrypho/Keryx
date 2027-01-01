@@ -20,7 +20,7 @@ package "core (no dependency)" as core {
     class AccessPolicy
     enum ChatCommand
     class ChatHandler
-    class "User / Group / ChannelIdentity / Envelope" as Model
+    class "User / Group / ChannelIdentity / Caller / Envelope" as Model
 }
 
 package "engine (Ox)" as engine {
@@ -40,7 +40,9 @@ package "store (sqlite-jdbc)" as store {
     object DatabaseFile
 }
 
-package "http (Jetty 12 ee11)" as http {
+package "http (Jetty 12 ee11, Tapir)" as http {
+    class WebApi
+    class TapirServlet
     class HttpServer
     class AuthFilter
     object TokenAuth
@@ -113,6 +115,8 @@ HttpServer --> AuthFilter
 HttpServer --> Tls
 AuthFilter --> TokenAuth
 AuthFilter --> ClientLimits
+WebApi --> TapirServlet
+WebApi --> Relay
 McpEndpoint --> McpTools
 McpTools --> Relay
 TelegramAdapter --> TelegramApi
@@ -135,6 +139,7 @@ Keryx --> Engine
 Keryx --> GuardedRelay
 Keryx --> HttpServer
 Keryx --> McpEndpoint
+Keryx --> WebApi
 Keryx --> TelegramPoller
 Keryx --> XmppLink
 

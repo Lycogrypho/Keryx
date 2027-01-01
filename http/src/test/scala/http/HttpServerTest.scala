@@ -31,9 +31,9 @@ class HttpServerTest extends AnyFlatSpec:
   private final class WhoAmI extends HttpServlet:
     override def doGet(req: HttpServletRequest, resp: HttpServletResponse): Unit =
       resp.setContentType("text/plain")
-      resp.getWriter.print(AuthFilter.user(req).fold("nobody")(_.value))
+      resp.getWriter.print(AuthFilter.caller(req).fold("nobody")(_.user.value))
 
-  private val auth   = TokenAuth(Map(TokenAuth.sha256Hex("secret-a") -> alias("agent")))
+  private val auth   = TokenAuth(Map(TokenAuth.sha256Hex("secret-a") -> Caller(alias("agent"))))
   private val client = HttpClient.newHttpClient()
 
   private def withServer(limits: ClientLimits)(test: Int => Unit): Unit =

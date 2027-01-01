@@ -7,6 +7,8 @@ import http.TokenAuth
 import org.scalatest.flatspec.AnyFlatSpec
 import testkit.{Eventually, Keystores}
 
+import java.net.URI
+import java.net.http.{HttpClient, HttpRequest, HttpResponse}
 import java.nio.file.Files
 
 /** F_0036: the whole program, wired as `main` wires it, on a temporary SQLite file and a free port. */
@@ -100,6 +102,39 @@ class KeryxTest extends AnyFlatSpec:
     try
       val agent = McpTestClient(keryx.httpPort, Some("agent-token"), Some(Keystores.trusting(keystore)))
       assert(agent.call("recipients", Map.empty)._1.contains("other"))
+    finally keryx.stop()
+  }
+
+  it should "serve the web API to a user with the api channel, apart from that user's MCP mailbox" in {
+    val hashes = Map("script" -> "script-token", "agent" -> "agent-token").map((u, t) => u -> TokenAuth.sha256Hex(t))
+    val config = ConfigLoader.parse(
+      s"""keryx {
+         |  store.path = "test.db"
+         |  access.default = ["*"]
+         |  users {
+         |    script { channels = ["api", "mcp"], token-sha256 = "${hashes("script")}" }
+         |    agent { channels = ["mcp"], token-sha256 = "${hashes("agent")}" }
+         |  }
+         |}""".stripMargin, Files.createTempDirectory("keryx-app")).fold(es => fail(es.mkString("\n")), identity)
+    val keryx  = Keryx.start(config.copy(http = HttpSettings("127.0.0.1", 0), limits = limits), noSecrets)
+    val client = HttpClient.newHttpClient()
+    def http(path: String, token: String, post: Option[String] = None): (Int, String) =
+      val request = HttpRequest.newBuilder(URI.create(s"http://127.0.0.1:${keryx.httpPort}$path"))
+        .header("Authorization", s"Bearer $token")
+      post.foreach(body => request.POST(HttpRequest.BodyPublishers.ofString(body)))
+      val r = client.send(request.build(), HttpResponse.BodyHandlers.ofString())
+      (r.statusCode, r.body)
+    try
+      val agent  = McpTestClient(keryx.httpPort, Some("agent-token"))
+      val script = McpTestClient(keryx.httpPort, Some("script-token"))
+      assert(http("/api/v1/messages", "script-token", Some("""{"to":"agent","text":"built"}"""))._1 == 202)
+      eventually(agent.call("mailbox", Map.empty)._1.contains("\"built\""))
+      eventually(http("/api/v1/mailbox", "script-token")._2.contains("stored for agent via mcp"))
+      assert(!agent.call("send", Map("to" -> "script", "text" -> "thanks"))._2)
+      eventually(http("/api/v1/mailbox", "script-token")._2.contains("\"thanks\""))
+      assert(!script.call("mailbox", Map.empty)._1.contains("thanks"))
+      assert(http("/api/v1/mailbox", "agent-token")._1 == 403)
+      assert(http("/docs/", "script-token")._1 == 404)
     finally keryx.stop()
   }
 

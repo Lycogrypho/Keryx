@@ -28,8 +28,8 @@ class TelegramInboundTest extends AnyFlatSpec:
       Option.when(reader == owner && channel == ChannelKind.Telegram && ref == "77")(Original(CountingIds.id(7), agent))
     def recipients(sender: UserAlias): Seq[UserAlias] = Seq(agent, owner)
     def groups(sender: UserAlias): Seq[UserAlias] = if sender == agent then Seq(alias("family"), alias("team")) else Nil
-    def mailbox(who: UserAlias, max: Int): Seq[MailboxItem] = Nil
-    def acknowledge(who: UserAlias, ids: Seq[MessageId]): Int = 0
+    def mailbox(who: UserAlias, channel: ChannelKind, max: Int): Seq[MailboxItem] = Nil
+    def acknowledge(who: UserAlias, channel: ChannelKind, ids: Seq[MessageId]): Int = 0
 
   private final class Fixture(relay: FakeRelay = FakeRelay(), allowBots: Boolean = false):
     val clock   = ManualClock()

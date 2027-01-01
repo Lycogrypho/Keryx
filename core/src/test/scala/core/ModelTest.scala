@@ -85,7 +85,7 @@ class ModelTest extends AnyFlatSpec:
 
   "a delivery state" should "be final when delivered, stored or failed" in {
     import DeliveryState.*
-    assert(Seq(Delivered(ChannelKind.Telegram), Stored, Failed("no channel")).forall(_.isFinal))
+    assert(Seq(Delivered(ChannelKind.Telegram), Stored(ChannelKind.Mcp), Failed("no channel")).forall(_.isFinal))
     assert(Seq(Accepted, Attempting(ChannelKind.Telegram, 1), Deferred(Timestamp.ofEpochMilli(0))).forall(!_.isFinal))
   }
 

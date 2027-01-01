@@ -11,20 +11,20 @@ import jakarta.servlet.http.{HttpServlet, HttpServletRequest}
 import scala.jdk.CollectionConverters.*
 
 /** The MCP endpoint (DN10): the SDK's stateless Streamable HTTP servlet with the four tools. Each
- *  request stands alone, so no session state accumulates. The caller is the user the HTTP filter
+ *  request stands alone, so no session state accumulates. The caller is the one the HTTP filter
  *  authenticated; `mcp` does not see `http`, so `app` passes the function that reads it.
  *  @param relay           the relay
- *  @param userOf          the authenticated user of a request
+ *  @param callerOf        whom a request was authenticated as
  *  @param maxRequestBytes the largest request body accepted */
-final class McpEndpoint(relay: Relay, userOf: HttpServletRequest => Option[UserAlias], maxRequestBytes: Int):
+final class McpEndpoint(relay: Relay, callerOf: HttpServletRequest => Option[Caller], maxRequestBytes: Int):
 
   private val tools = McpTools(relay)
 
   private val transport = HttpServletStatelessServerTransport.builder()
     .messageEndpoint(McpEndpoint.Path)
     .contextExtractor { request =>
-      userOf(request).fold(McpTransportContext.EMPTY)(u =>
-        McpTransportContext.create(java.util.Map.of[String, Object](McpEndpoint.UserKey, u.value)))
+      callerOf(request).fold(McpTransportContext.EMPTY)(c =>
+        McpTransportContext.create(java.util.Map.of[String, Object](McpEndpoint.CallerKey, c)))
     }
     .maxRequestSize(maxRequestBytes)
     .build()
@@ -33,10 +33,9 @@ final class McpEndpoint(relay: Relay, userOf: HttpServletRequest => Option[UserA
     McpStatelessServerFeatures.SyncToolSpecification.builder()
       .tool(McpSchema.Tool.builder(spec.name, spec.inputSchema).description(spec.description).build())
       .callHandler { (context, request) =>
-        val user = Option(context.get(McpEndpoint.UserKey)).collect { case s: String => s }
-          .flatMap(UserAlias.parse(_).toOption)
+        val caller = Option(context.get(McpEndpoint.CallerKey)).collect { case c: Caller => c }
         val args   = Option(request.arguments()).fold(Map.empty[String, Any])(_.asScala.toMap)
-        val answer = user.fold(ToolAnswer("not authenticated", isError = true))(tools.call(spec.name, _, args))
+        val answer = caller.fold(ToolAnswer("not authenticated", isError = true))(tools.call(spec.name, _, args))
         McpSchema.CallToolResult.builder().addTextContent(answer.text).isError(answer.isError).build()
       }
       .build()
@@ -61,8 +60,8 @@ object McpEndpoint:
   /** Where the endpoint is mounted. */
   val Path: String = "/mcp"
 
-  /** The transport-context key holding the caller's alias. */
-  val UserKey: String = "keryx.user"
+  /** The transport-context key holding the caller. */
+  val CallerKey: String = "keryx.caller"
 
   /** How a client should use the server, sent at initialisation. */
   val Instructions: String =

@@ -46,6 +46,8 @@ enum ChannelKind(val name: String, val mode: ChannelMode, val textLimit: Option[
   case Xmpp extends ChannelKind("xmpp", ChannelMode.Push, Some(8000))
   /** An MCP client, through its mailbox. */
   case Mcp extends ChannelKind("mcp", ChannelMode.Pull, None)
+  /** A program, through the web API and a mailbox of its own. */
+  case Api extends ChannelKind("api", ChannelMode.Pull, None)
 
 /** Finds a [[ChannelKind]] by name. */
 object ChannelKind:

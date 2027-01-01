@@ -19,7 +19,8 @@ class DelivererTest extends AnyFlatSpec:
   private val agent   = User(alias("agent"), List(ChannelIdentity(ChannelKind.Mcp, "agent")))
   private val phone   = User(alias("phone"), List(ChannelIdentity(ChannelKind.Telegram, "2002")))
   private val tablet  = User(alias("tablet"), List(ChannelIdentity(ChannelKind.Telegram, "3003")))
-  private val directory = StaticDirectory(Seq(owner, agent, phone, tablet))
+  private val script  = User(alias("script"), List(ChannelIdentity(ChannelKind.Api, "script")))
+  private val directory = StaticDirectory(Seq(owner, agent, phone, tablet, script))
 
   private val noTtl = EngineSettings(attemptsPerChannel = 3, backoff = 1.second, maxBackoff = 10.seconds,
                                      retryInterval = 5.minutes, retryTtl = Duration.Zero)
@@ -43,7 +44,7 @@ class DelivererTest extends AnyFlatSpec:
     def state(d: DeliveryId): DeliveryState = store.delivery(d).map(_.state).getOrElse(fail("no delivery"))
 
     def statuses(of: User): Seq[String] =
-      store.mailbox(of.alias, 100).filter(_.kind == MessageKind.Status).map(_.body.asText)
+      store.mailbox(of.alias, ChannelKind.Mcp, 100).filter(_.kind == MessageKind.Status).map(_.body.asText)
 
   "a delivery" should "be delivered at once when the channel accepts it, and the sender told" in {
     val f = Fixture(Sent())()
@@ -87,16 +88,16 @@ class DelivererTest extends AnyFlatSpec:
     val f = Fixture(Transient("reset", None), Transient("reset", None), Transient("reset", None))()
     val d = f.send(agent, owner)
     f.deliverer.process(d)
-    assert(f.state(d) == DeliveryState.Stored)
+    assert(f.state(d) == DeliveryState.Stored(ChannelKind.Mcp))
     assert(f.telegram.sent.size == 3)
-    assert(f.statuses(agent) == Seq("#0001 not delivered to owner via telegram: reset", "#0001 stored for owner"))
+    assert(f.statuses(agent) == Seq("#0001 not delivered to owner via telegram: reset", "#0001 stored for owner via mcp"))
   }
 
   it should "fail over at once on a permanent failure" in {
     val f = Fixture(Permanent("403 blocked"))()
     val d = f.send(agent, owner)
     f.deliverer.process(d)
-    assert(f.state(d) == DeliveryState.Stored)
+    assert(f.state(d) == DeliveryState.Stored(ChannelKind.Mcp))
     assert(f.clock.slept.isEmpty)
     assert(f.telegram.sent.size == 1)
   }
@@ -105,7 +106,7 @@ class DelivererTest extends AnyFlatSpec:
     val f = Fixture(Transient("429", Some(30.seconds)))()
     val d = f.send(agent, owner)
     f.deliverer.process(d)
-    assert(f.state(d) == DeliveryState.Stored)
+    assert(f.state(d) == DeliveryState.Stored(ChannelKind.Mcp))
     assert(f.clock.slept.isEmpty)
   }
 
@@ -119,15 +120,29 @@ class DelivererTest extends AnyFlatSpec:
     val f = Fixture()()
     val d = f.send(owner, agent)
     f.deliverer.process(d)
-    assert(f.state(d) == DeliveryState.Stored)
-    assert(f.store.mailbox(agent.alias, 10).map(_.body.asText) == Seq("hello"))
+    assert(f.state(d) == DeliveryState.Stored(ChannelKind.Mcp))
+    assert(f.store.mailbox(agent.alias, ChannelKind.Mcp, 10).map(_.body.asText) == Seq("hello"))
+  }
+
+  it should "use the mailbox of each user's own pull channel, for messages and for statuses (F_0038)" in {
+    val f = Fixture()(settings = noTtl.copy(mailboxMaxItems = 1))
+    val d = f.send(agent, script)
+    f.deliverer.process(d)
+    assert(f.state(d) == DeliveryState.Stored(ChannelKind.Api))
+    assert(f.store.mailbox(script.alias, ChannelKind.Api, 10).map(_.body.asText) == Seq("hello"))
+    assert(f.store.mailbox(script.alias, ChannelKind.Mcp, 10).isEmpty)
+    assert(f.statuses(agent) == Seq("#0001 stored for script via api"))
+    f.store.acknowledge(script.alias, ChannelKind.Api, Seq(CountingIds.id(1)))
+    f.deliverer.process(f.send(script, owner))
+    assert(f.store.mailbox(script.alias, ChannelKind.Api, 10).map(_.body.asText) ==
+      Seq("#0003 delivered to owner via telegram"))
   }
 
   it should "use only the channel the sender named" in {
     val f = Fixture()()
     val d = f.send(agent, owner, via = Some(ChannelKind.Mcp))
     f.deliverer.process(d)
-    assert(f.state(d) == DeliveryState.Stored)
+    assert(f.state(d) == DeliveryState.Stored(ChannelKind.Mcp))
     assert(f.telegram.sent.isEmpty)
   }
 
@@ -137,7 +152,7 @@ class DelivererTest extends AnyFlatSpec:
     breakers.record(ChannelKind.Telegram, Transient("reset", None), f.clock.now())
     val d = f.send(agent, owner)
     f.deliverer.process(d)
-    assert(f.state(d) == DeliveryState.Stored)
+    assert(f.state(d) == DeliveryState.Stored(ChannelKind.Mcp))
     assert(f.telegram.sent.isEmpty)
   }
 
@@ -147,7 +162,7 @@ class DelivererTest extends AnyFlatSpec:
     val d = f.send(owner, agent, text = "second")
     f.deliverer.process(d)
     assert(f.state(d) == DeliveryState.Failed("mailbox full"))
-    assert(f.store.mailbox(agent.alias, 10).map(_.body.asText) == Seq("first"))
+    assert(f.store.mailbox(agent.alias, ChannelKind.Mcp, 10).map(_.body.asText) == Seq("first"))
     assert(f.telegram.sent.last == ownerTg -> "keryx: #0002 could not be delivered to agent: mailbox full")
   }
 
@@ -254,8 +269,8 @@ class DelivererTest extends AnyFlatSpec:
     val f = Fixture(Sent(), Permanent("down"))()
     val d = f.send(agent, owner, text = "x" * 5000)
     f.deliverer.process(d)
-    assert(f.state(d) == DeliveryState.Stored)
-    assert(f.store.mailbox(owner.alias, 1).map(_.body.size) == Seq(5000))
+    assert(f.state(d) == DeliveryState.Stored(ChannelKind.Mcp))
+    assert(f.store.mailbox(owner.alias, ChannelKind.Mcp, 1).map(_.body.size) == Seq(5000))
   }
 
   it should "tell the sender when it was cut" in {
@@ -285,7 +300,7 @@ class DelivererTest extends AnyFlatSpec:
     assert(f.statuses(agent).isEmpty)
     rest.foreach(f.deliverer.process)
     assert(f.statuses(agent) == Seq("#0001 delivered to 2 of 3 in team"))
-    assert(f.store.mailbox(agent.alias, 10).map(_.from.value) == Seq("team"))
+    assert(f.store.mailbox(agent.alias, ChannelKind.Mcp, 10).map(_.from.value) == Seq("team"))
   }
 
   it should "give one notice when members' deliveries are deferred" in {

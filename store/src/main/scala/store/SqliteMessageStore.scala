@@ -170,13 +170,14 @@ final class SqliteMessageStore private (conn: Connection) extends MessageStore, 
   def due(now: Timestamp): Seq[DeliveryId] =
     ids("WHERE state = 'deferred' AND next_attempt <= ? ORDER BY next_attempt, id")(_.setLong(1, now.epochMilli))
 
-  def mailbox(owner: UserAlias, max: Int): Seq[MailboxItem] = locked {
+  def mailbox(owner: UserAlias, channel: ChannelKind, max: Int): Seq[MailboxItem] = locked {
     prepared("""SELECT m.id, m.sender, m.origin, m.created, m.kind, m.body, m.in_reply_to
                |FROM delivery d JOIN message m ON m.id = d.message_id
-               |WHERE d.recipient = ? AND d.state = 'stored' AND d.acknowledged = 0
+               |WHERE d.recipient = ? AND d.channel = ? AND d.state = 'stored' AND d.acknowledged = 0
                |ORDER BY m.created, d.id LIMIT ?""".stripMargin) { st =>
       st.setString(1, owner.value)
-      st.setInt(2, max)
+      st.setString(2, channel.name)
+      st.setInt(3, max)
       // `verified` is false until signatures are checked (F_0002).
       rows(st)(rs => MailboxItem(Codec.messageId(rs.getString(1)), Codec.alias(rs.getString(2)), false,
                                  Codec.channel(rs.getString(3)), Timestamp.ofEpochMilli(rs.getLong(4)),
@@ -185,22 +186,25 @@ final class SqliteMessageStore private (conn: Connection) extends MessageStore, 
     }
   }
 
-  def acknowledge(owner: UserAlias, ids: Seq[MessageId]): Int =
+  def acknowledge(owner: UserAlias, channel: ChannelKind, ids: Seq[MessageId]): Int =
     if ids.isEmpty then 0
     else locked {
       val marks = ids.map(_ => "?").mkString(", ")
       prepared(s"""UPDATE delivery SET acknowledged = 1
-                  |WHERE recipient = ? AND state = 'stored' AND acknowledged = 0 AND message_id IN ($marks)""".stripMargin) { st =>
+                  |WHERE recipient = ? AND channel = ? AND state = 'stored' AND acknowledged = 0
+                  |  AND message_id IN ($marks)""".stripMargin) { st =>
         st.setString(1, owner.value)
-        ids.zipWithIndex.foreach((id, i) => st.setString(i + 2, id.value))
+        st.setString(2, channel.name)
+        ids.zipWithIndex.foreach((id, i) => st.setString(i + 3, id.value))
         st.executeUpdate()
       }
     }
 
-  def mailboxUsage(owner: UserAlias): MailboxUsage = locked {
+  def mailboxUsage(owner: UserAlias, channel: ChannelKind): MailboxUsage = locked {
     prepared("""SELECT COUNT(*), COALESCE(SUM(LENGTH(m.body)), 0) FROM delivery d JOIN message m ON m.id = d.message_id
-               |WHERE d.recipient = ? AND d.state = 'stored' AND d.acknowledged = 0""".stripMargin) { st =>
+               |WHERE d.recipient = ? AND d.channel = ? AND d.state = 'stored' AND d.acknowledged = 0""".stripMargin) { st =>
       st.setString(1, owner.value)
+      st.setString(2, channel.name)
       rows(st)(rs => MailboxUsage(rs.getInt(1), rs.getLong(2))).head
     }
   }
@@ -268,7 +272,7 @@ object SqliteMessageStore:
 
 /** A delivery state as its columns.
  *  @param name        the state's name
- *  @param channel     the channel, for `attempting` and `delivered`
+ *  @param channel     the channel, for `attempting`, `delivered` and `stored`
  *  @param attempt     the attempt's number, for `attempting`
  *  @param nextAttempt the next round, for `deferred`
  *  @param reason      the reason, for `failed` */
@@ -308,7 +312,7 @@ private[store] object Codec:
     case DeliveryState.Attempting(c, n)  => StateRow("attempting", Some(c.name), Some(n), None, None)
     case DeliveryState.Deferred(t)       => StateRow("deferred", None, None, Some(t.epochMilli), None)
     case DeliveryState.Delivered(c)      => StateRow("delivered", Some(c.name), None, None, None)
-    case DeliveryState.Stored            => StateRow("stored", None, None, None, None)
+    case DeliveryState.Stored(c)         => StateRow("stored", Some(c.name), None, None, None)
     case DeliveryState.Failed(r)         => StateRow("failed", None, None, None, Some(r))
 
   def state(r: StateRow): DeliveryState = (r.name, r) match
@@ -316,7 +320,7 @@ private[store] object Codec:
     case ("attempting", StateRow(_, Some(c), Some(n), _, _))      => DeliveryState.Attempting(channel(c), n)
     case ("deferred", StateRow(_, _, _, Some(t), _))              => DeliveryState.Deferred(Timestamp.ofEpochMilli(t))
     case ("delivered", StateRow(_, Some(c), _, _, _))             => DeliveryState.Delivered(channel(c))
-    case ("stored", _)                                            => DeliveryState.Stored
+    case ("stored", StateRow(_, Some(c), _, _, _))                => DeliveryState.Stored(channel(c))
     case ("failed", StateRow(_, _, _, _, reason))                 => DeliveryState.Failed(reason.getOrElse(""))
     case (other, _)                                               => corrupt("delivery state", other)
 

@@ -56,6 +56,6 @@ final class GuardedRelay(inner: Relay, settings: LimitSettings, clock: Clock) ex
 
   def groups(sender: UserAlias): Seq[UserAlias] = inner.groups(sender)
 
-  def mailbox(owner: UserAlias, max: Int): Seq[MailboxItem] = inner.mailbox(owner, max)
+  def mailbox(owner: UserAlias, channel: ChannelKind, max: Int): Seq[MailboxItem] = inner.mailbox(owner, channel, max)
 
-  def acknowledge(owner: UserAlias, ids: Seq[MessageId]): Int = inner.acknowledge(owner, ids)
+  def acknowledge(owner: UserAlias, channel: ChannelKind, ids: Seq[MessageId]): Int = inner.acknowledge(owner, channel, ids)

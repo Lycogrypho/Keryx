@@ -20,14 +20,14 @@ object ConfigLoader:
 
   private val TopKeys      = Set("secrets-file", "store", "http", "telegram", "access", "engine", "limits", "users",
                                  "groups", "xmpp", "admin")
-  private val UserKeys     = Set("channels", "token-sha256", "may-write", "intermediate-feedback", "public-key")
+  private val UserKeys     = Set("channels", "token-sha256", "token-scope", "may-write", "intermediate-feedback", "public-key")
   private val EngineKeys   = Set("attempts-per-channel", "backoff", "max-backoff", "breaker-threshold", "breaker-open-for",
                                  "retry-interval", "retry-ttl", "mailbox-max-items", "mailbox-max-bytes", "workers",
                                  "queue-capacity", "tick", "max-parts", "notice-interval")
   private val LimitKeys    = Set("sender-per-minute", "pair-per-minute", "duplicate-window", "max-body-bytes",
                                  "ip-per-minute", "auth-failures", "auth-window", "lockout-for", "max-keys",
                                  "ignored-log-per-minute", "max-group-members")
-  private val SectionKeys  = Map("store" -> Set("path"), "http" -> Set("host", "port", "tls", "allow-plaintext"),
+  private val SectionKeys  = Map("store" -> Set("path"), "http" -> Set("host", "port", "tls", "allow-plaintext", "docs"),
                                  "http.tls" -> Set("keystore", "password-secret"),
                                  "telegram" -> Set("bot-token-secret", "allow-bots"),
                                  "xmpp" -> Set("jid", "password-secret", "host", "port"), "access" -> Set("default"),
@@ -39,11 +39,12 @@ object ConfigLoader:
    *  @param alias        the alias
    *  @param channels     the channels, in order of preference
    *  @param token        the token's SHA-256, if any
+   *  @param scope        what the token is good for, if not for everything
    *  @param mayWrite     the user's own access list, if any
    *  @param intermediate the intermediate-feedback setting, if any
    *  @param publicKey    the public key, if any */
   private final case class RawUser(alias: UserAlias, channels: List[ChannelIdentity], token: Option[String],
-                                   mayWrite: Option[List[AccessEntry]], intermediate: Option[Boolean],
+                                   scope: Option[TokenScope], mayWrite: Option[List[AccessEntry]], intermediate: Option[Boolean],
                                    publicKey: Option[String]):
     def toUser: User = User(alias, channels, publicKey, intermediate)
 
@@ -222,7 +223,8 @@ object ConfigLoader:
       _     <- Either.cond(tls.isDefined || plain.contains(true) || HttpServer.isLoopback(host), (),
                  List(s"keryx.http.host '$host' can be reached from other machines, and tokens would cross the network in " +
                    "clear: set keryx.http.tls, or keryx.http.allow-plaintext = true if the network is trusted"))
-    yield HttpSettings(host, p, tls)
+      docs  <- read(k, "http.docs", "keryx")(_.getBoolean(_))
+    yield HttpSettings(host, p, tls, docs.getOrElse(false))
 
   private def tlsSettings(k: Config, base: Path): Checked[Option[TlsSettings]] =
     if !k.hasPath("http.tls") then Right(None)
@@ -273,21 +275,28 @@ object ConfigLoader:
       case Some(t) if !TokenShape.matches(t) => Left(List(s"$where: token-sha256 must be 64 lower-case hex characters"))
       case found                             => Right(found)
     }
+    val scope = read(c, "token-scope", where)(_.getString(_)).flatMap {
+      case None                          => Right(None)
+      case Some(_) if !c.hasPath("token-sha256") => Left(List(s"$where: token-scope needs token-sha256"))
+      case Some(name) =>
+        TokenScope.parse(name).map(Some(_))
+          .toRight(List(s"$where: unknown token-scope '$name'; known: ${TokenScope.values.map(_.name).mkString(", ")}"))
+    }
     val mayWrite = read(c, "may-write", where)(_.getStringList(_).asScala.toList).flatMap {
       case None          => Right(None)
       case Some(entries) => all(entries.map(e => AccessEntry.parse(e).left.map(m => List(s"$where: may-write: $m")))).map(Some(_))
     }
     val intermediate = read(c, "intermediate-feedback", where)(_.getBoolean(_))
     val publicKey    = read(c, "public-key", where)(_.getString(_))
-    val missingToken = channels.toOption.filter(_.exists(_.kind == ChannelKind.Mcp))
+    val missingToken = channels.toOption.flatMap(_.find(_.kind.mode == ChannelMode.Pull))
       .filter(_ => token.toOption.flatten.isEmpty && token.isRight)
-      .map(_ => s"$where: an mcp channel needs token-sha256").toList
+      .map(c => s"$where: an ${c.kind.name} channel needs token-sha256").toList
     val errors = unknownKeys(c, UserKeys, where) ++ missingToken ++
-      List(alias, channels, token, mayWrite, intermediate, publicKey).flatMap(errorsOf)
+      List(alias, channels, token, scope, mayWrite, intermediate, publicKey).flatMap(errorsOf)
     if errors.nonEmpty then Left(errors)
     else
-      for a <- alias; cs <- channels; t <- token; mw <- mayWrite; i <- intermediate; pk <- publicKey
-      yield RawUser(a, cs, t, mw, i, pk)
+      for a <- alias; cs <- channels; t <- token; s <- scope; mw <- mayWrite; i <- intermediate; pk <- publicKey
+      yield RawUser(a, cs, t, s, mw, i, pk)
 
   /** The optional `groups` section: each name with the list of its members' aliases. */
   private def rawGroups(k: Config): Checked[List[Group]] =
@@ -316,8 +325,9 @@ object ConfigLoader:
     (ChannelKind.parse(kindText), address) match
       case (None, _) =>
         Left(List(s"$where: unknown channel '$kindText' in '$spec'; known: ${ChannelKind.values.map(_.name).mkString(", ")}"))
-      case (Some(ChannelKind.Mcp), None) => Right(ChannelIdentity(ChannelKind.Mcp, alias))
-      case (Some(ChannelKind.Mcp), Some(_)) => Left(List(s"$where: an mcp channel takes no address, write 'mcp'"))
+      case (Some(k @ (ChannelKind.Mcp | ChannelKind.Api)), None) => Right(ChannelIdentity(k, alias))
+      case (Some(k @ (ChannelKind.Mcp | ChannelKind.Api)), Some(_)) =>
+        Left(List(s"$where: an ${k.name} channel takes no address, write '${k.name}'"))
       case (Some(ChannelKind.Xmpp), a) =>
         XmppAddress.parse(a.getOrElse("")).map(ChannelIdentity(ChannelKind.Xmpp, _))
           .left.map(m => List(s"$where: an xmpp channel needs an address, as 'xmpp:alice@example.org': $m"))
@@ -327,7 +337,7 @@ object ConfigLoader:
 
   private def crossCheck(users: List[RawUser], groups: List[Group], default: List[AccessEntry],
                          telegram: Option[TelegramSettings], xmpp: Option[XmppSettings], maxMembers: Int)
-      : Checked[(StaticDirectory, AccessPolicy, Map[String, UserAlias])] =
+      : Checked[(StaticDirectory, AccessPolicy, Map[String, Caller])] =
     def owners(as: List[UserAlias]): String = as.map(_.value).sorted.mkString(", ")
     val known = users.map(_.alias).toSet
     val sharedNames = (users.map(_.alias) ++ groups.map(_.name)).groupBy(identity).toList
@@ -350,4 +360,6 @@ object ConfigLoader:
                                     groups)
     val errors = sharedNames ++ badGroups ++ sharedIdentities ++ sharedTokens ++ noTelegram ++ noXmpp ++ errorsOf(access)
     if errors.nonEmpty then Left(errors)
-    else access.map(a => (StaticDirectory(users.map(_.toUser), groups), a, users.flatMap(u => u.token.map(_ -> u.alias)).toMap))
+    else
+      access.map(a => (StaticDirectory(users.map(_.toUser), groups), a,
+                       users.flatMap(u => u.token.map(_ -> Caller(u.alias, u.scope))).toMap))

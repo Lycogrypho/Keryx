@@ -35,9 +35,9 @@ final class EngineRelay(router: Router, store: MessageStore, submit: DeliveryId 
 
   def groups(sender: UserAlias): Seq[UserAlias] = router.groups(sender)
 
-  def mailbox(owner: UserAlias, max: Int): Seq[MailboxItem] = store.mailbox(owner, max)
+  def mailbox(owner: UserAlias, channel: ChannelKind, max: Int): Seq[MailboxItem] = store.mailbox(owner, channel, max)
 
-  def acknowledge(owner: UserAlias, ids: Seq[MessageId]): Int = store.acknowledge(owner, ids)
+  def acknowledge(owner: UserAlias, channel: ChannelKind, ids: Seq[MessageId]): Int = store.acknowledge(owner, channel, ids)
 
 /** The texts of [[EngineRelay]]. */
 object EngineRelay:

@@ -10,20 +10,21 @@ import java.util.HexFormat
 /** Bearer-token authentication (DN4). Only the tokens' SHA-256 hashes are configured. A presented
  *  token is hashed and compared with every hash in constant time, without stopping at a match, so
  *  the time taken says nothing about the tokens.
- *  @param hashes each token's SHA-256, lower-case hex, with its user; a malformed hash is ignored */
-final class TokenAuth(hashes: Map[String, UserAlias]):
+ *  @param hashes each token's SHA-256, lower-case hex, with whom it authenticates; a malformed hash is
+ *                ignored */
+final class TokenAuth(hashes: Map[String, Caller]):
 
-  private val entries: Seq[(Array[Byte], UserAlias)] =
-    hashes.toSeq.collect { case (h, user) if TokenAuth.Hash.matches(h) => (HexFormat.of.parseHex(h), user) }
+  private val entries: Seq[(Array[Byte], Caller)] =
+    hashes.toSeq.collect { case (h, caller) if TokenAuth.Hash.matches(h) => (HexFormat.of.parseHex(h), caller) }
 
-  /** The user an `Authorization` header authenticates.
+  /** Whom an `Authorization` header authenticates.
    *  @param authorization the header, if the request had one
-   *  @return the user, or `None` for a missing, malformed or unknown token */
-  def authenticate(authorization: Option[String]): Option[UserAlias] =
+   *  @return the user with the token's scope, or `None` for a missing, malformed or unknown token */
+  def authenticate(authorization: Option[String]): Option[Caller] =
     authorization.flatMap(TokenAuth.bearer).flatMap { token =>
       val digest = TokenAuth.sha256(token)
-      entries.foldLeft(Option.empty[UserAlias]) { case (found, (hash, user)) =>
-        if MessageDigest.isEqual(hash, digest) then Some(user) else found
+      entries.foldLeft(Option.empty[Caller]) { case (found, (hash, caller)) =>
+        if MessageDigest.isEqual(hash, digest) then Some(caller) else found
       }
     }
 

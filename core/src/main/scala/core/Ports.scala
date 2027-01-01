@@ -27,7 +27,8 @@ trait Directory:
   def identify(identity: ChannelIdentity): Option[UserAlias]
 
 /** The durable store of messages, deliveries and mailboxes (DN12). One message may have several
- *  deliveries, one per recipient. A mailbox item is a delivery in state `Stored`. */
+ *  deliveries, one per recipient. A mailbox item is a delivery in state `Stored`; a user has
+ *  one mailbox per pull channel. */
 trait MessageStore:
 
   /** Records an accepted message for one recipient. A message already stored is kept as it is.
@@ -74,21 +75,24 @@ trait MessageStore:
   def due(now: Timestamp): Seq[DeliveryId]
 
   /** The unacknowledged items of a mailbox, oldest first.
-   *  @param owner the mailbox's user
-   *  @param max   the most items to return
+   *  @param owner   the mailbox's user
+   *  @param channel its pull channel
+   *  @param max     the most items to return
    *  @return the items */
-  def mailbox(owner: UserAlias, max: Int): Seq[MailboxItem]
+  def mailbox(owner: UserAlias, channel: ChannelKind, max: Int): Seq[MailboxItem]
 
   /** Removes items from a mailbox.
-   *  @param owner the mailbox's user
-   *  @param ids   the items' IDs; another owner's and unknown ones are ignored
+   *  @param owner   the mailbox's user
+   *  @param channel its pull channel
+   *  @param ids     the items' IDs; those of another mailbox and unknown ones are ignored
    *  @return how many items were removed */
-  def acknowledge(owner: UserAlias, ids: Seq[MessageId]): Int
+  def acknowledge(owner: UserAlias, channel: ChannelKind, ids: Seq[MessageId]): Int
 
   /** How full a mailbox is, for its caps.
-   *  @param owner the mailbox's user
+   *  @param owner   the mailbox's user
+   *  @param channel its pull channel
    *  @return its unacknowledged items and their bytes */
-  def mailboxUsage(owner: UserAlias): MailboxUsage
+  def mailboxUsage(owner: UserAlias, channel: ChannelKind): MailboxUsage
 
   /** The message, not a status, that a channel delivered to a recipient under its own ID.
    *  @param recipient who received it
@@ -135,16 +139,27 @@ trait Relay:
   def groups(sender: UserAlias): Seq[UserAlias]
 
   /** The unacknowledged items of a mailbox, oldest first.
-   *  @param owner the mailbox's user
-   *  @param max   the most items to return
+   *  @param owner   the mailbox's user
+   *  @param channel its pull channel
+   *  @param max     the most items to return
    *  @return the items */
-  def mailbox(owner: UserAlias, max: Int): Seq[MailboxItem]
+  def mailbox(owner: UserAlias, channel: ChannelKind, max: Int): Seq[MailboxItem]
 
   /** Removes items from a mailbox.
-   *  @param owner the mailbox's user
-   *  @param ids   the items' IDs; another owner's and unknown ones are ignored
+   *  @param owner   the mailbox's user
+   *  @param channel its pull channel
+   *  @param ids     the items' IDs; those of another mailbox and unknown ones are ignored
    *  @return how many items were removed */
-  def acknowledge(owner: UserAlias, ids: Seq[MessageId]): Int
+  def acknowledge(owner: UserAlias, channel: ChannelKind, ids: Seq[MessageId]): Int
+
+/** How much of a mailbox one reading returns, for every pull channel. */
+object Relay:
+
+  /** How many items by default. */
+  val DefaultItems: Int = 20
+
+  /** The most items. */
+  val MaxItems: Int = 100
 
 /** A push channel's outbound side: one call per attempt, blocking, in direct style (DN15). */
 trait ChannelAdapter:

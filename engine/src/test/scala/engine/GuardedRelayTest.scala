@@ -38,8 +38,8 @@ class GuardedRelayTest extends AnyFlatSpec:
       Option.when(ref == "77")(Original(CountingIds.id(7), reader))
     def recipients(sender: UserAlias): Seq[UserAlias] = Seq(other, owner)
     def groups(sender: UserAlias): Seq[UserAlias] = Seq(alias("team"))
-    def mailbox(owner: UserAlias, max: Int): Seq[MailboxItem] = Nil
-    def acknowledge(owner: UserAlias, ids: Seq[MessageId]): Int = ids.size
+    def mailbox(owner: UserAlias, channel: ChannelKind, max: Int): Seq[MailboxItem] = Nil
+    def acknowledge(owner: UserAlias, channel: ChannelKind, ids: Seq[MessageId]): Int = ids.size
 
   private val settings = LimitSettings(senderPerMinute = 5, pairPerMinute = 3, duplicateWindow = 10.minutes,
                                        maxBodyBytes = 10)
@@ -147,6 +147,6 @@ class GuardedRelayTest extends AnyFlatSpec:
     val (relay, _, _) = guarded()
     assert(relay.recipients(agent) == Seq(other, owner))
     assert(relay.groups(agent).map(_.value) == Seq("team"))
-    assert(relay.acknowledge(agent, Seq(CountingIds.id(1))) == 1)
+    assert(relay.acknowledge(agent, ChannelKind.Mcp, Seq(CountingIds.id(1))) == 1)
     assert(relay.original(agent, ChannelKind.Telegram, "77").contains(Original(CountingIds.id(7), agent)))
   }

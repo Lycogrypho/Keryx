@@ -14,8 +14,9 @@ final case class TlsSettings(keystore: Path, passwordSecret: String)
 /** Where and how the HTTP server listens (DN11).
  *  @param host the interface to bind
  *  @param port the TCP port
- *  @param tls  the keystore for HTTPS; without it, plain HTTP */
-final case class HttpSettings(host: String, port: Int, tls: Option[TlsSettings] = None)
+ *  @param tls  the keystore for HTTPS; without it, plain HTTP
+ *  @param docs whether the web API's documentation page is served, to anyone who can reach the port */
+final case class HttpSettings(host: String, port: Int, tls: Option[TlsSettings] = None, docs: Boolean = false)
 
 /** The Telegram channel's settings (DN14).
  *  @param botTokenSecret the name of the secret holding the bot's token
@@ -32,7 +33,7 @@ final case class XmppSettings(address: String, passwordSecret: String, host: Opt
 /** Keryx's configuration, decoded and checked whole (DN13).
  *  @param directory   the users and groups
  *  @param access      who may write to whom
- *  @param tokens      each token's SHA-256, lower-case hex, with the user it authenticates
+ *  @param tokens      each token's SHA-256, lower-case hex, with the user it authenticates and its scope
  *  @param http        the HTTP server's address and keystore
  *  @param storePath   the SQLite database file
  *  @param secretsFile the owner-only file of secrets
@@ -41,7 +42,7 @@ final case class XmppSettings(address: String, passwordSecret: String, host: Opt
  *  @param limits      the abuse limits (DN8)
  *  @param xmpp        the XMPP settings, if any user has an XMPP channel
  *  @param admin       the user told when a channel stops working and when it works again, if any */
-final case class KeryxConfig(directory: StaticDirectory, access: AccessPolicy, tokens: Map[String, UserAlias],
+final case class KeryxConfig(directory: StaticDirectory, access: AccessPolicy, tokens: Map[String, Caller],
                              http: HttpSettings, storePath: Path, secretsFile: Path,
                              telegram: Option[TelegramSettings], engine: EngineSettings, limits: LimitSettings,
                              xmpp: Option[XmppSettings] = None, admin: Option[UserAlias] = None):

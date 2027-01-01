@@ -20,6 +20,7 @@ Global / excludeLintKeys ++= Set(idePackagePrefix, ideOutputDirectory)
 lazy val ScalaTestVersion = "3.2.20"
 lazy val SmackVersion     = "4.5.1"
 lazy val JacksonVersion   = "3.2.4"
+lazy val TapirVersion     = "1.14.5"
 
 /** The settings every module shares: its package prefix, the IDE's own output folders and the test
  *  framework. An IDE build deletes the classes it knows of; in sbt's folders, sbt then caches what is
@@ -56,7 +57,10 @@ lazy val http = module("http")
   .dependsOn(coreWithTests)
   .settings(
     // Embedded Jetty 12.1, ee11: Jakarta Servlet 6.1, which the MCP SDK's servlet needs (DN11, F_0010).
-    libraryDependencies += "org.eclipse.jetty.ee11" % "jetty-ee11-servlet" % "12.1.16"
+    libraryDependencies += "org.eclipse.jetty.ee11" % "jetty-ee11-servlet" % "12.1.16",
+    // The web API, defined once with Tapir, and its documentation page (DN11, F_0038).
+    libraryDependencies ++= Seq("tapir-server", "tapir-json-upickle", "tapir-swagger-ui-bundle")
+      .map("com.softwaremill.sttp.tapir" %% _ % TapirVersion)
   )
 lazy val mcp = module("mcp")
   .dependsOn(coreWithTests)
@@ -117,6 +121,8 @@ lazy val app = module("app")
       {
         case PathList("META-INF", "services", _*) => MergeStrategy.concat
         case PathList("META-INF", "versions", _*) => MergeStrategy.first
+        // The documentation page finds its files through this one (F_0038).
+        case PathList("META-INF", "maven", "org.webjars", "swagger-ui", "pom.properties") => MergeStrategy.singleOrError
         case PathList("META-INF", "MANIFEST.MF")  => MergeStrategy.discard
         case PathList("META-INF", f) if Seq(".SF", ".DSA", ".RSA").exists(f.toUpperCase.endsWith) =>
           MergeStrategy.discard
