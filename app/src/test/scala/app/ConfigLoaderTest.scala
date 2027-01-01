@@ -299,6 +299,9 @@ class ConfigLoaderTest extends AnyFlatSpec:
     val c     = loaded(script(s"""$token, token-scope = "send""""))
     assert(c.directory.user(alias("script")).map(_.channels).contains(List(ChannelIdentity(ChannelKind.Api, "script"))))
     assert(c.tokens.get(agentToken).contains(Caller(alias("script"), Some(TokenScope.Send))))
+    def reads(rest: String) = loaded(script(rest)).directory.user(alias("script")).map(_.readsMailbox)
+    assert(Seq(s"""$token, token-scope = "send"""", s"""$token, token-scope = "read"""", token).map(reads) ==
+             Seq(Some(false), Some(true), Some(true)))
     assert(errors(script("")).exists(_.contains("an api channel needs token-sha256")))
     assert(errors(script(s"""$token, token-scope = "all"""")).exists(_.contains("known: send, read")))
     assert(errors(withUser("""a { channels = ["telegram:7"], token-scope = "send" }"""))

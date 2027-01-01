@@ -69,7 +69,7 @@ Each entry of `users` is one person or program. Its name is the alias others wri
 |-------------------------------|------------|-------------------------------------------------------------------|
 | `users.<name>.channels`       | required   | The user's channels, in order of preference: see [Channels](#channels). |
 | `users.<name>.token-sha256`   | none       | The SHA-256 of the user's token, as 64 lower-case hexadecimal digits. Required with `mcp` or `api`. |
-| `users.<name>.token-scope`    | everything | What the token is good for. `"send"`: sending and listing the recipients. `"read"`: reading and acknowledging the mailbox. |
+| `users.<name>.token-scope`    | everything | What the token is good for. `"send"`: sending and listing the recipients; Keryx then keeps no statuses in the mailbox. `"read"`: reading and acknowledging the mailbox. |
 | `users.<name>.webhook-secret` | none       | The name of the secret that signs the calls to the user's webhook. Required with a webhook. |
 | `users.<name>.may-write`      | `access.default` | Who the user may write to: see [Access lists](#access-lists). |
 | `users.<name>.intermediate-feedback` | by channel | Whether the user, when it sends to another user, is told of each channel that fails, and not only of the outcome. On by default if its first channel is `mcp` or `api`. |

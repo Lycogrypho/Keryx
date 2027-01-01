@@ -70,9 +70,10 @@ final case class ChannelIdentity(kind: ChannelKind, address: String)
  *  @param alias                the user's name inside Keryx
  *  @param channels             the user's channels, in order of preference
  *  @param publicKey            the user's public key, Base64, for the later cryptography (DN9)
- *  @param intermediateFeedback whether the user wants a status for each channel that fails, if set */
+ *  @param intermediateFeedback whether the user wants a status for each channel that fails, if set
+ *  @param readsMailbox         whether the user's token may read a mailbox: no status is kept for one that may not */
 final case class User(alias: UserAlias, channels: List[ChannelIdentity], publicKey: Option[String] = None,
-                      intermediateFeedback: Option[Boolean] = None):
+                      intermediateFeedback: Option[Boolean] = None, readsMailbox: Boolean = true):
 
   /** Whether the user gets intermediate statuses: as configured, else only when its preferred
    *  channel is a pull channel (DN7). */

@@ -24,7 +24,7 @@ keryx {
 Start Keryx: `java -jar keryx.jar keryx.conf`.
 
 If a program only sends, limit its token with `token-scope = "send"`: a stolen token then cannot read the mailbox.
-`"read"` does the opposite.
+The program is then not told what became of its messages. `"read"` does the opposite.
 
 ## 2. Send a message and read the mailbox
 

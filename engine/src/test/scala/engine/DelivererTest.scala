@@ -20,7 +20,8 @@ class DelivererTest extends AnyFlatSpec:
   private val phone   = User(alias("phone"), List(ChannelIdentity(ChannelKind.Telegram, "2002")))
   private val tablet  = User(alias("tablet"), List(ChannelIdentity(ChannelKind.Telegram, "3003")))
   private val script  = User(alias("script"), List(ChannelIdentity(ChannelKind.Api, "script")))
-  private val directory = StaticDirectory(Seq(owner, agent, phone, tablet, script))
+  private val sender  = User(alias("sender"), List(ChannelIdentity(ChannelKind.Mcp, "sender")), readsMailbox = false)
+  private val directory = StaticDirectory(Seq(owner, agent, phone, tablet, script, sender))
 
   private val noTtl = EngineSettings(attemptsPerChannel = 3, backoff = 1.second, maxBackoff = 10.seconds,
                                      retryInterval = 5.minutes, retryTtl = Duration.Zero)
@@ -53,6 +54,14 @@ class DelivererTest extends AnyFlatSpec:
     assert(f.state(d) == DeliveryState.Delivered(ChannelKind.Telegram))
     assert(f.telegram.sent.toSeq == Seq(ownerTg -> "#0001 agent: hello"))
     assert(f.statuses(agent) == Seq("#0001 delivered to owner via telegram"))
+  }
+
+  it should "leave no status to a sender whose token cannot read it (F_0072)" in {
+    val f = Fixture(Permanent("blocked"))()
+    val d = f.send(sender, owner)
+    f.deliverer.process(d)
+    assert(f.state(d) == DeliveryState.Stored(ChannelKind.Mcp))
+    assert(f.statuses(sender).isEmpty)
   }
 
   it should "leave its status in the sender's mailbox in one step (F_0047)" in {

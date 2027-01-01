@@ -59,7 +59,8 @@ object ConfigLoader:
                                    scope: Option[TokenScope], hookSecret: Option[String],
                                    mayWrite: Option[List[AccessEntry]], intermediate: Option[Boolean],
                                    publicKey: Option[String]):
-    def toUser: User = User(alias, channels, publicKey, intermediate)
+    def toUser: User =
+      User(alias, channels, publicKey, intermediate, readsMailbox = Caller(alias, scope).check(TokenScope.Read).isRight)
 
   /** Reads and checks a configuration file. Relative paths in it are resolved against its directory.
    *  @param file the file

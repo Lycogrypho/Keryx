@@ -9,7 +9,8 @@ import scala.concurrent.duration.FiniteDuration
 
 /** Tells the admin when a push channel, or one user's webhook, stops working and when it works again (DN7). A
  *  notice is a status whose origin is the channel it is about; the [[Deliverer]] never sends it over that
- *  channel, so none about a webhook goes to the admin's own. It is stored as a delivery already due, so the engine's scheduler takes it from there.
+ *  channel, so none about a webhook goes to the admin's own. It is stored as a delivery already due, so the
+ *  engine's scheduler takes it from there.
  *
  *  A channel that flaps is told as not working once per interval at most. What the admin was told is
  *  compared with the breaker after every attempt, not only when it turns, so an outage left untold is

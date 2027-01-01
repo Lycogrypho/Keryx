@@ -202,7 +202,8 @@ final class Deliverer(store: MessageStore, directory: Directory, adapters: Map[C
 
   /** Tells the sender about its message: a status in its mailbox when it wrote from a pull channel,
    *  a prefixed text on its channel when it wrote from a push one. Never about a status, so
-   *  statuses cannot loop; a status that cannot be given is logged and dropped.
+   *  statuses cannot loop; a status that cannot be given is logged and dropped. A sender whose token
+   *  cannot read a mailbox gets none there: nobody could remove it again (F_0072).
    *  @param record the delivery
    *  @param text   the status, without the message's short ID */
   private def feedback(record: DeliveryRecord, text: String): Unit =
@@ -213,6 +214,7 @@ final class Deliverer(store: MessageStore, directory: Directory, adapters: Map[C
         case None => ()
         case Some(sender) =>
           envelope.origin.mode match
+            case ChannelMode.Pull if !sender.readsMailbox => ()
             case ChannelMode.Pull =>
               val body = Body.text(status)
               if fits(sender.alias, envelope.origin, body) then
