@@ -48,7 +48,7 @@ class WebhookTest extends AnyFlatSpec:
                    "http://127.1.2.3/", "http://[::1]:9090/in")
     val bad  = Seq("http://example.org/", "http://192.168.1.10/", "http://[2001:db8::1]/", "http://localhost.example.org/",
                    "ftp://example.org/", "example.org/hook", "https:///hook", "https://user:pw@example.org/",
-                   "https://example.org/#part", "https://exa mple.org", "")
+                   "https://example.org/#part", "https://example.org:70000/", "https://example.org:0/", "https://exa mple.org", "")
     good.foreach(u => assert(WebhookAdapter.parseUrl(u) == Right(u)))
     bad.foreach(u => assert(WebhookAdapter.parseUrl(u).isLeft, u))
   }

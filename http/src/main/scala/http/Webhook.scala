@@ -79,6 +79,7 @@ object WebhookAdapter:
         for
           _ <- Either.cond(u.getRawUserInfo == null, (), "a user or password in the URL is not supported")
           _ <- Either.cond(u.getRawFragment == null, (), "the URL has a fragment ('#')")
+          _ <- Either.cond(u.getPort == -1 || (u.getPort >= 1 && u.getPort <= 65535), (), "the port must be between 1 and 65535")
           _ <- u.getScheme.toLowerCase match
                  case "https"         => Right(())
                  case "http" if local => Right(())
