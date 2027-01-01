@@ -5,6 +5,7 @@ import core.*
 import engine.{EngineSettings, LimitSettings}
 
 import java.nio.file.Path
+import scala.concurrent.duration.FiniteDuration
 
 /** The server's keystore for HTTPS (DN11).
  *  @param keystore       the PKCS#12 file with the private key and its certificate
@@ -42,12 +43,14 @@ final case class XmppSettings(address: String, passwordSecret: String, host: Opt
  *  @param limits      the abuse limits (DN8)
  *  @param xmpp        the XMPP settings, if any user has an XMPP channel
  *  @param admin       the user told when a channel stops working and when it works again, if any
- *  @param webhooks    each webhook's URL with the name of the secret its calls are signed with */
+ *  @param webhooks    each webhook's URL with the name of the secret its calls are signed with
+ *  @param retention   how long messages are kept once they are finished with, counted from their arrival;
+ *                     `None` for ever */
 final case class KeryxConfig(directory: StaticDirectory, access: AccessPolicy, tokens: Map[String, Caller],
                              http: HttpSettings, storePath: Path, secretsFile: Path,
                              telegram: Option[TelegramSettings], engine: EngineSettings, limits: LimitSettings,
                              xmpp: Option[XmppSettings] = None, admin: Option[UserAlias] = None,
-                             webhooks: Map[String, String] = Map.empty):
+                             webhooks: Map[String, String] = Map.empty, retention: Option[FiniteDuration] = None):
 
   /** The names of the secrets the secrets file must hold. */
   def requiredSecrets: Seq[String] =

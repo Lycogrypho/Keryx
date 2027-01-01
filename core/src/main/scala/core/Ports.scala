@@ -106,6 +106,13 @@ trait MessageStore:
    *  @param id        the message */
   def received(recipient: UserAlias, id: MessageId): Boolean
 
+  /** Deletes old messages that are finished with, each with its deliveries and their attempts. A message stays
+   *  while one of its deliveries is unfinished, or waits in a mailbox unacknowledged.
+   *  @param before only messages received before this time are deleted
+   *  @param max    the most messages to delete
+   *  @return how many messages were deleted */
+  def purge(before: Timestamp, max: Int): Int
+
 /** What the channels' inbound sides call: relaying a message, and a pull user's mailbox (DN3). The
  *  MCP and Telegram modules see only `core`, so this port is their way into the engine. */
 trait Relay:

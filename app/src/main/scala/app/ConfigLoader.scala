@@ -28,11 +28,14 @@ object ConfigLoader:
   private val LimitKeys    = Set("sender-per-minute", "pair-per-minute", "duplicate-window", "max-body-bytes",
                                  "ip-per-minute", "auth-failures", "auth-window", "lockout-for", "max-keys",
                                  "ignored-log-per-minute", "max-group-members")
-  private val SectionKeys  = Map("store" -> Set("path"), "http" -> Set("host", "port", "tls", "allow-plaintext", "docs"),
+  private val SectionKeys  = Map("store" -> Set("path", "retention"), "http" -> Set("host", "port", "tls", "allow-plaintext", "docs"),
                                  "http.tls" -> Set("keystore", "password-secret"),
                                  "telegram" -> Set("bot-token-secret", "allow-bots"),
                                  "xmpp" -> Set("jid", "password-secret", "host", "port"), "access" -> Set("default"),
                                  "engine" -> EngineKeys, "limits" -> LimitKeys)
+  /** How long messages are kept by default (F_0040). */
+  private val DefaultRetention = 90.days
+
   private val TokenShape   = "[0-9a-f]{64}".r
   private val TelegramChat = "-?[0-9]+".r
 
@@ -101,6 +104,10 @@ object ConfigLoader:
     }
     val http        = httpSettings(k, base)
     val storePath   = read(k, "store.path", "keryx")(_.getString(_)).map(p => base.resolve(p.getOrElse("keryx.db")))
+    val retention   = span(k, "store", "retention", DefaultRetention, mayBeZero = true).flatMap { t =>
+      Either.cond(t == Duration.Zero || t >= 1.day, Option.when(t > Duration.Zero)(t),
+                  List(s"keryx.store.retention must be at least 1 day, or 0 to keep every message, not $t"))
+    }
     val secretsFile = read(k, "secrets-file", "keryx")(_.getString(_)).map(p => base.resolve(p.getOrElse("secrets.conf")))
     val telegram    = read(k, "telegram.bot-token-secret", "keryx")(_.getString(_)).flatMap {
       case Some(s) if s.trim.isEmpty => Left(List("keryx.telegram.bot-token-secret is empty"))
@@ -127,7 +134,7 @@ object ConfigLoader:
     val joined = for us <- users; gs <- groups; d <- default; tg <- telegram; x <- xmpp; l <- limits
       yield crossCheck(us, gs, d, tg, x, l.maxGroupMembers)
     val errors = unknown ++
-      List(http, storePath, secretsFile, telegram, xmpp, default, users, admin, groups, engine, limits).flatMap(errorsOf) ++
+      List(http, storePath, retention, secretsFile, telegram, xmpp, default, users, admin, groups, engine, limits).flatMap(errorsOf) ++
       strayAdmin.getOrElse(Nil) ++
       joined.toOption.toList.flatMap(errorsOf)
     if errors.nonEmpty then Left(errors)
@@ -135,7 +142,8 @@ object ConfigLoader:
       for
         (directory, access, tokens, webhooks) <- joined.flatten
         h <- http; sp <- storePath; sf <- secretsFile; tg <- telegram; x <- xmpp; e <- engine; l <- limits; a <- admin
-      yield KeryxConfig(directory, access, tokens, h, sp, sf, tg, e, l, x, a, webhooks)
+        r <- retention
+      yield KeryxConfig(directory, access, tokens, h, sp, sf, tg, e, l, x, a, webhooks, r)
 
   /** An optional count in a section: at least 1. */
   private def count(k: Config, section: String, key: String, default: Int): Checked[Int] =

@@ -269,6 +269,45 @@ class SqliteMessageStoreTest extends AnyFlatSpec with BeforeAndAfter:
     }
   }
 
+  "a purge" should "delete old messages that are finished with, and nothing else (F_0040)" in {
+    val stored = DeliveryState.Stored(ChannelKind.Mcp)
+    withStore { s =>
+      def message(n: Int, received: Long, states: DeliveryState*): Unit =
+        val ds = s.acceptAll(envelope(n, received = received), Seq(agent, owner).take(states.size))
+        ds.zip(states).foreach { (d, state) =>
+          s.recordAttempt(d, Attempt(ChannelKind.Telegram, 1, at(received), DeliveryOutcome.Sent(Some(n.toString))))
+          s.update(d, state)
+        }
+      message(80, 10, DeliveryState.Delivered(ChannelKind.Telegram))
+      message(81, 10, DeliveryState.Failed("blocked"))
+      message(82, 10, stored)
+      s.acknowledge(agent, ChannelKind.Mcp, Seq(id(82)))
+      val finished = Seq(80, 81, 82)
+      message(83, 10, stored) // never read
+      message(84, 10, DeliveryState.Deferred(at(99)))
+      message(85, 10, DeliveryState.Accepted)
+      message(86, 10, DeliveryState.Attempting(ChannelKind.Telegram, 1))
+      message(87, 10, DeliveryState.Delivered(ChannelKind.Telegram), stored) // one member has not read it
+      message(88, 20, DeliveryState.Delivered(ChannelKind.Telegram)) // not old enough
+      assert(s.purge(at(20), 2) == 2)
+      assert(s.purge(at(20), 10) == 1)
+      assert(s.purge(at(20), 10) == 0)
+      finished.foreach(n => assert(s.deliveriesOf(id(n)).isEmpty && !s.received(agent, id(n)), n))
+      assert(s.deliveredAs(agent, ChannelKind.Telegram, "80").isEmpty)
+      for n <- 83 to 88 do assert(s.deliveriesOf(id(n)).forall(_.attempts.size == 1) && s.received(agent, id(n)), n)
+      assert(s.mailbox(agent, ChannelKind.Mcp, 10).map(_.id) == Seq(id(83)))
+    }
+  }
+
+  it should "leave nothing of a deleted message in the file" in {
+    val secret = "a text nobody should find again"
+    def inFile = String(Files.readAllBytes(dbFile), "ISO-8859-1").contains(secret)
+    withStore(s => s.update(s.accept(envelope(89, text = secret), agent), DeliveryState.Failed("blocked")))
+    assert(inFile)
+    withStore(_.purge(at(2000), 10))
+    assert(!inFile)
+  }
+
   "one message to two recipients" should "be stored once, with two deliveries" in {
     withStore { s =>
       val e  = envelope(60)

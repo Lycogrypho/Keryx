@@ -110,13 +110,13 @@ class EngineTest extends AnyFlatSpec:
     while !condition && System.nanoTime() < deadline do Thread.sleep(10)
     assert(condition)
 
-  private final class Running(store: MessageStore):
+  private final class Running(store: MessageStore, retention: Option[FiniteDuration] = None):
     val clock     = ManualClock()
     val telegram  = ScriptedAdapter(ChannelKind.Telegram)
     val settings  = EngineSettings(workers = 2, tick = 20.millis)
     val deliverer = Deliverer(store, directory, Map(ChannelKind.Telegram -> telegram), clock, CountingIds(), settings,
                               Breakers(5, 1.minute), clock.sleep)
-    val engine    = Engine(deliverer, store, clock, settings)
+    val engine    = Engine(deliverer, store, clock, settings, retention)
     private var thread = Option.empty[Thread]
 
     def start(): this.type =
@@ -210,6 +210,41 @@ class EngineTest extends AnyFlatSpec:
       val before = reads.get
       r.clock.advance(r.settings.retryInterval)
       eventually(reads.get > before)
+    finally r.stop()
+  }
+
+  it should "delete old messages at start and every hour, all of them, even after a failure (F_0040)" in {
+    val store    = MemoryStore()
+    val failures = AtomicInteger(1)
+    def finished(n: Int): Unit = store.update(accepted(store, n), DeliveryState.Failed("blocked")) // received at 0
+    for n <- 1 to Engine.PurgeBatch + 1 do finished(n)
+    val faulty = new MessageStore:
+      export store.{purge as _, all as _, *}
+      def purge(before: Timestamp, max: Int): Int =
+        if failures.getAndDecrement() > 0 then throw IllegalStateException("purge failed, as the test asked")
+        store.purge(before, max)
+    val r = Running(faulty, retention = Some(10.minutes)) // the clock starts at about 17 minutes
+    r.start()
+    try
+      eventually(failures.get <= 0)
+      r.clock.advance(1.hour)
+      eventually(store.all.isEmpty)
+      finished(1)
+      Thread.sleep(200) // ten ticks
+      assert(store.all.size == 1, "purged before an hour had passed")
+      r.clock.advance(1.hour)
+      eventually(store.all.isEmpty)
+    finally r.stop()
+  }
+
+  it should "keep every message when it has no retention (F_0040)" in {
+    val store = MemoryStore()
+    store.update(accepted(store, 1), DeliveryState.Failed("blocked"))
+    val r = Running(store).start()
+    try
+      r.clock.advance(1000.days)
+      Thread.sleep(200) // ten ticks
+      assert(store.all.size == 1)
     finally r.stop()
   }
 

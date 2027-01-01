@@ -132,6 +132,16 @@ final class MemoryStore extends MessageStore:
     MailboxUsage(items.size, items.map(r => messages(r.messageId).body.size.toLong).sum)
   }
 
+  def purge(before: Timestamp, max: Int): Int = synchronized {
+    val old = messages.values.filter(_.received.isBefore(before)).map(_.id)
+      .filter(id => rows.values.filter(_.messageId == id).forall(r => r.state match
+        case DeliveryState.Stored(_) => r.acknowledged
+        case s                       => s.isFinal)).take(max).toSet
+    rows.filterInPlace((_, r) => !old(r.messageId))
+    messages.filterInPlace((id, _) => !old(id))
+    old.size
+  }
+
   def deliveriesOf(id: MessageId): Seq[DeliveryRecord] =
     synchronized(rows.values.filter(_.messageId == id).map(record).toSeq)
 

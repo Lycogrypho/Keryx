@@ -75,6 +75,10 @@ Without a file name, Keryx reads `keryx.conf` in the current folder. It listens 
 `127.0.0.1:8080` (`http.host`, `http.port`) and keeps messages in `keryx.db` (`store.path`).
 It stops cleanly on Ctrl+C or SIGTERM. Logs go to standard error.
 
+Keryx deletes a message 90 days after it came in (`store.retention`; `0` keeps every message), if it was delivered,
+failed, or was read and acknowledged. It never deletes a message that still waits for its recipient. A deleted
+message can no longer be answered with a reply. The file does not shrink, but its free room is used again.
+
 | Exit code | Meaning                                   |
 |-----------|-------------------------------------------|
 | 0         | Success                                   |

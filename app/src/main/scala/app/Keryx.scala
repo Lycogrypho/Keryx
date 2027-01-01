@@ -109,7 +109,7 @@ object Keryx:
       val notices   = config.admin.flatMap(config.directory.user).map(OutageNotices(_, store, ids, breakers, es.noticeInterval))
       val deliverer = Deliverer(store, config.directory, adapters, clock, ids, es, breakers, d => Thread.sleep(d.toMillis),
                                 notices)
-      val engine    = Engine(deliverer, store, clock, es)
+      val engine    = Engine(deliverer, store, clock, es, config.retention)
       val engineThread = Thread.ofVirtual().name("keryx-engine").start(() => engine.run())
       undo.push { () => engine.stop(); engineThread.join(10_000) }
 

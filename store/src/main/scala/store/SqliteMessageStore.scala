@@ -231,6 +231,26 @@ final class SqliteMessageStore private (conn: Connection) extends MessageStore, 
     }
   }
 
+  def purge(before: Timestamp, max: Int): Int = transaction {
+    val old = prepared("""SELECT m.id FROM message m WHERE m.created < ? AND NOT EXISTS
+                         |  (SELECT 1 FROM delivery d WHERE d.message_id = m.id AND NOT
+                         |    (d.state IN ('delivered', 'failed') OR (d.state = 'stored' AND d.acknowledged = 1)))
+                         |LIMIT ?""".stripMargin) { st =>
+      st.setLong(1, before.epochMilli)
+      st.setInt(2, max)
+      rows(st)(_.getString(1))
+    }
+    for sql <- Seq("DELETE FROM attempt WHERE delivery_id IN (SELECT id FROM delivery WHERE message_id = ?)",
+                   "DELETE FROM delivery WHERE message_id = ?", "DELETE FROM message WHERE id = ?") do
+      prepared(sql) { st =>
+        old.foreach { id =>
+          st.setString(1, id)
+          st.executeUpdate()
+        }
+      }
+    old.size
+  }
+
   /** Closes the connection. */
   def close(): Unit = locked(conn.close())
 
@@ -249,8 +269,8 @@ final class SqliteMessageStore private (conn: Connection) extends MessageStore, 
 /** Opens [[SqliteMessageStore]] values. */
 object SqliteMessageStore:
 
-  /** Opens or creates the database, turns on write-ahead logging and foreign keys, and applies
-   *  the migrations. The connection comes from the SQLite driver itself, not from
+  /** Opens or creates the database, turns on write-ahead logging, foreign keys and the overwriting of
+   *  what is deleted, and applies the migrations. The connection comes from the SQLite driver itself, not from
    *  `DriverManager`, whose JVM-wide registry hides a driver loaded by another class loader.
    *  A new database is for its owner only; one that is open to others is warned about (F_0053).
    *  @param path the database file
@@ -262,6 +282,8 @@ object SqliteMessageStore:
       Using.resource(conn.createStatement()) { st =>
         st.execute("PRAGMA journal_mode = WAL")
         st.execute("PRAGMA foreign_keys = ON")
+        // A deleted message is overwritten: otherwise its text stays in the file until the room is used again.
+        st.execute("PRAGMA secure_delete = ON")
       }
       Migrations.apply(conn)
       SqliteMessageStore(conn)

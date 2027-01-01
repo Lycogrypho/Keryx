@@ -306,6 +306,14 @@ class ConfigLoaderTest extends AnyFlatSpec:
     assert(errors(withUser(s"""a { channels = ["api:x"]$token }""")).exists(_.contains("write 'api'")))
   }
 
+  "the retention" should "be 90 days, another figure of a day or more, or off (F_0040)" in {
+    def keeping(t: String) = valid.replace("access.default", s"store.retention = $t\n  access.default")
+    assert(loaded(valid).retention.contains(90.days))
+    assert(loaded(keeping("2d")).retention.contains(2.days))
+    assert(loaded(keeping("0")).retention.isEmpty)
+    for bad <- Seq("1h", "-1d", "90", "soon") do assert(errors(keeping(bad)).exists(_.contains("store.retention")), bad)
+  }
+
   "a webhook channel" should "need a safe URL and a secret of its own (F_0019)" in {
     val hook = "https://example.org/in?key=k3y"
     def program(channels: String, rest: String = """, webhook-secret = "hook"""") =

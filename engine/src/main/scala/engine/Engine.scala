@@ -5,18 +5,22 @@ import core.*
 import ox.*
 
 import java.util.concurrent.{ArrayBlockingQueue, ConcurrentHashMap, CountDownLatch}
+import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 import scala.util.control.NonFatal
 
 /** The engine's threads (DN7): workers taking deliveries from a bounded queue, and a scheduler
  *  handing them the deferred deliveries that are due. At start it resumes every delivery left
  *  unfinished. A delivery whose handling throws is deferred; if the store cannot record even that,
- *  the engine remembers it and tries again after the retry interval (F_0047).
+ *  the engine remembers it and tries again after the retry interval (F_0047). The scheduler also deletes
+ *  old messages that are finished with, at start and then every hour (F_0040).
  *  @param deliverer the delivery logic
  *  @param store     the store
  *  @param clock     the clock
- *  @param settings  the engine's figures */
-final class Engine(deliverer: Deliverer, store: MessageStore, clock: Clock, settings: EngineSettings):
+ *  @param settings  the engine's figures
+ *  @param retention how long messages are kept; `None` keeps them for ever */
+final class Engine(deliverer: Deliverer, store: MessageStore, clock: Clock, settings: EngineSettings,
+                   retention: Option[FiniteDuration] = None):
 
   private val log      = System.getLogger("keryx.engine")
   private val queue    = ArrayBlockingQueue[DeliveryId](settings.queueCapacity)
@@ -63,6 +67,7 @@ final class Engine(deliverer: Deliverer, store: MessageStore, clock: Clock, sett
       finally inFlight.remove(id)
 
   private def schedule(): Unit =
+    var nextPurge = clock.now()
     while true do
       Thread.sleep(settings.tick.toMillis)
       // One set aside may still be due in the store: it waits for its own time below (F_0057).
@@ -70,6 +75,15 @@ final class Engine(deliverer: Deliverer, store: MessageStore, clock: Clock, sett
       for (id, at) <- unrecorded.asScala.toSeq if !clock.now().isBefore(at) do
         unrecorded.remove(id)
         enqueue(id)
+      val now = clock.now()
+      if !now.isBefore(nextPurge) then
+        retention.foreach(keep => guarded("deleting old messages")(purge(now + -keep)))
+        nextPurge = now + Engine.PurgeInterval
+
+  /** Deletes the old messages in batches, so that the store is never kept from the deliveries for long. */
+  private def purge(before: Timestamp): Unit =
+    val deleted = Iterator.continually(store.purge(before, Engine.PurgeBatch)).takeWhile(_ > 0).sum
+    if deleted > 0 then log.log(System.Logger.Level.INFO, s"deleted $deleted old messages")
 
   /** Runs a step, logging a failure instead of ending the engine.
    *  @return whether the step succeeded */
@@ -81,3 +95,13 @@ final class Engine(deliverer: Deliverer, store: MessageStore, clock: Clock, sett
       case NonFatal(e) =>
         log.log(System.Logger.Level.ERROR, s"$what failed", e)
         false
+
+/** The engine's constants. */
+object Engine:
+
+  /** How often old messages are deleted. */
+  private val PurgeInterval = 1.hour
+
+  /** How many messages are deleted in one step. */
+  private[engine] val PurgeBatch = 500
+
