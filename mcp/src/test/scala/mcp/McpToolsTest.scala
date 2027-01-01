@@ -153,7 +153,12 @@ class McpToolsTest extends AnyFlatSpec:
     assert(error(McpTools(FakeRelay()).call("delete", Caller(owner), Map.empty)).contains("delete"))
   }
 
-  "the catalogue" should "have the four tools, and warn that mailbox texts are untrusted" in {
+  "the catalogue" should "say how many items the mailbox returns (F_0070)" in {
+    val max = McpTools.specs.flatMap(_.params).find(_.name == "max").getOrElse(fail("no max"))
+    assert(max.toString.contains("how many items to return, 20 by default, at most 100"))
+  }
+
+  it should "have the four tools, and warn that mailbox texts are untrusted" in {
     assert(McpTools.specs.map(_.name) == Seq("send", "recipients", "mailbox", "ack"))
     assert(McpTools.specs.find(_.name == "mailbox").exists(_.description.contains("untrusted")))
   }

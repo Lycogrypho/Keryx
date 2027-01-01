@@ -173,7 +173,7 @@ object McpTools:
       s"wait. Call `ack` with the ids you have handled.",
       TokenScope.Read,
       Seq(Param("max", Map("type" -> "integer", "minimum" -> 1, "maximum" -> Relay.MaxItems), required = false,
-                s"how many items to return, $Relay.DefaultItems by default, at most $Relay.MaxItems"))),
+                s"how many items to return, ${Relay.DefaultItems} by default, at most ${Relay.MaxItems}"))),
     ToolSpec("ack", "Remove handled items from your mailbox by their ids. Answers how many were removed.",
       TokenScope.Read,
       Seq(Param("ids", Map("type" -> "array", "items" -> text), required = true, "the items' ids")))
