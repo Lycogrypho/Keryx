@@ -3,7 +3,7 @@ package app
 
 import core.SecretStore
 import engine.LimitSettings
-import http.TokenAuth
+import http.{TokenAuth, WebhookSecret}
 import org.scalatest.flatspec.AnyFlatSpec
 import testkit.{Eventually, Keystores}
 
@@ -136,6 +136,50 @@ class KeryxTest extends AnyFlatSpec:
       assert(http("/api/v1/mailbox", "agent-token")._1 == 403)
       assert(http("/docs/", "script-token")._1 == 404)
     finally keryx.stop()
+  }
+
+  it should "call a program's webhook, which answers through the web API" in {
+    val key      = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
+    val secret   = WebhookSecret.parse(key).fold(e => fail(e), identity)
+    val calls    = java.util.concurrent.LinkedBlockingQueue[(String, Boolean)]()
+    val receiver = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+    receiver.createContext("/", { x =>
+      val body    = String(x.getRequestBody.readAllBytes, java.nio.charset.StandardCharsets.UTF_8)
+      def head(n: String) = x.getRequestHeaders.getFirst(n)
+      calls.add((body, head("webhook-signature") == secret.sign(head("webhook-id"), head("webhook-timestamp").toLong, body)))
+      x.sendResponseHeaders(204, -1)
+      x.close()
+    })
+    receiver.start()
+    val config = ConfigLoader.parse(
+      s"""keryx {
+         |  store.path = "test.db"
+         |  access.default = ["*"]
+         |  users {
+         |    program {
+         |      channels = ["webhook:http://127.0.0.1:${receiver.getAddress.getPort}/in", "api"]
+         |      webhook-secret = "hook", token-sha256 = "${TokenAuth.sha256Hex("program-token")}"
+         |    }
+         |    agent { channels = ["mcp"], token-sha256 = "${TokenAuth.sha256Hex("agent-token")}" }
+         |  }
+         |}""".stripMargin, Files.createTempDirectory("keryx-app")).fold(es => fail(es.mkString("\n")), identity)
+    val keryx = Keryx.start(config.copy(http = HttpSettings("127.0.0.1", 0), limits = limits),
+                            name => Option.when(name == "hook")(key))
+    try
+      val agent = McpTestClient(keryx.httpPort, Some("agent-token"))
+      assert(!agent.call("send", Map("to" -> "program", "text" -> "ready?"))._2)
+      val (body, signed) = Option(calls.poll(10, java.util.concurrent.TimeUnit.SECONDS)).getOrElse(fail("not called"))
+      assert(signed && body.contains("\"from\":\"agent\"") && body.contains("\"text\":\"ready?\""), body)
+      eventually(agent.call("mailbox", Map.empty)._1.contains("delivered to program via webhook"))
+      val id     = "\"id\":\"([0-9a-f]{32})\"".r.findFirstMatchIn(body).map(_.group(1)).getOrElse(fail("no id"))
+      val answer = HttpRequest.newBuilder(URI.create(s"http://127.0.0.1:${keryx.httpPort}/api/v1/messages"))
+        .header("Authorization", "Bearer program-token")
+        .POST(HttpRequest.BodyPublishers.ofString(s"""{"to":"agent","text":"yes","reply_to":"$id"}""")).build()
+      assert(HttpClient.newHttpClient().send(answer, HttpResponse.BodyHandlers.ofString()).statusCode == 202)
+      eventually(agent.call("mailbox", Map.empty)._1.contains("\"yes\""))
+    finally
+      keryx.stop()
+      receiver.stop(0)
   }
 
   it should "refuse an MCP client without a token" in {

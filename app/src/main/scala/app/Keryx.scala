@@ -3,7 +3,7 @@ package app
 
 import core.*
 import engine.*
-import http.{AuthFilter, HttpServer, Tls, TokenAuth, WebApi}
+import http.{AuthFilter, HttpServer, Tls, TokenAuth, WebApi, WebhookAdapter, WebhookSecret}
 import mcp.McpEndpoint
 import store.SqliteMessageStore
 import sttp.client4.DefaultSyncBackend
@@ -97,9 +97,12 @@ object Keryx:
 
       val telegram = config.telegram.map(t => (t, TelegramApi(secret(t.botTokenSecret), DefaultSyncBackend(), telegramAddress)))
       val link     = config.xmpp.map(x => openXmpp(XmppAccount(x.address, secret(x.passwordSecret), x.host, x.port)))
-      val adapters: Map[ChannelKind, ChannelAdapter] =
+      val hookSecrets = config.webhooks.map((url, name) =>
+        url -> WebhookSecret.parse(secret(name)).fold(e => throw IllegalArgumentException(s"the secret '$name' $e"), identity))
+      val adapters: Map[ChannelKind, ChannelAdapter | ItemAdapter] =
         (telegram.map((_, api) => ChannelKind.Telegram -> TelegramAdapter(api)) ++
-          link.map(l => ChannelKind.Xmpp -> XmppAdapter(l))).toMap
+          link.map(l => ChannelKind.Xmpp -> XmppAdapter(l)) ++
+          Option.when(hookSecrets.nonEmpty)(ChannelKind.Webhook -> WebhookAdapter(hookSecrets.get, clock))).toMap
 
       val es        = config.engine
       val breakers  = Breakers(es.breakerThreshold, es.breakerOpenFor)

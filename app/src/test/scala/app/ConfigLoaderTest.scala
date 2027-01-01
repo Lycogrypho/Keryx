@@ -306,6 +306,36 @@ class ConfigLoaderTest extends AnyFlatSpec:
     assert(errors(withUser(s"""a { channels = ["api:x"]$token }""")).exists(_.contains("write 'api'")))
   }
 
+  "a webhook channel" should "need a safe URL and a secret of its own (F_0019)" in {
+    val hook = "https://example.org/in?key=k3y"
+    def program(channels: String, rest: String = """, webhook-secret = "hook"""") =
+      withUser(s"""program { channels = [$channels]$rest }""")
+    val c = loaded(program(s""""webhook:$hook""""))
+    assert(c.directory.user(alias("program")).map(_.channels).contains(List(ChannelIdentity(ChannelKind.Webhook, hook))))
+    assert(c.webhooks == Map(hook -> "hook"))
+    assert(c.requiredSecrets == Seq("hook"))
+    def refused(text: String, why: String): Unit =
+      val es = errors(text)
+      assert(es.exists(_.contains(why)) && !es.exists(_.contains("k3y")), es)
+    refused(program(s""""webhook:$hook"""", ""), "needs webhook-secret")
+    refused(program(""""webhook:http://example.org/in?key=k3y""""), "http is allowed only to this machine")
+    refused(program(""""webhook""""), "needs a URL")
+    refused(program(s""""webhook:$hook", "webhook:http://localhost/""""), "only one is allowed")
+    refused(program(""""telegram:7""""), "webhook-secret needs a webhook channel")
+    def two(urlB: String, secretB: String) = withUser(
+      s"""a { channels = ["webhook:$hook"], webhook-secret = "hook" }, b { channels = ["webhook:$urlB"], webhook-secret = "$secretB" }""")
+    refused(two("https://b.example/", "hook"), "same webhook-secret is given to several users: a, b")
+    refused(two(hook, "other"), "the identity 'webhook' belongs to several users: a, b")
+  }
+
+  it should "have a secret that can sign, which is never quoted (F_0019)" in {
+    val c = loaded(withUser("""program { channels = ["webhook:https://example.org/"], webhook-secret = "hook" }"""))
+    assert(ConfigLoader.missingSecrets(c, _ => Some("whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw")).isEmpty)
+    assert(ConfigLoader.missingSecrets(c, _ => None) == List("the secrets file has no 'hook'"))
+    val weak = ConfigLoader.missingSecrets(c, _ => Some("s3cret"))
+    assert(weak.exists(_.startsWith("the secret 'hook' must be")) && !weak.exists(_.contains("s3cret")), weak)
+  }
+
   "the largest message" should "leave room for its request, up to six times as long (F_0059)" in {
     def limit(size: String) = valid.replace("access.default", s"limits.max-body-bytes = $size\n  access.default")
     assert(Keryx.requestBytes(loaded(limit("300M")).limits.maxBodyBytes) > 0)

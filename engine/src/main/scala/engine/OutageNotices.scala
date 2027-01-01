@@ -7,9 +7,9 @@ import core.DeliveryOutcome.*
 import scala.collection.mutable
 import scala.concurrent.duration.FiniteDuration
 
-/** Tells the admin when a push channel stops working and when it works again (DN7). A notice is a
- *  status whose origin is the channel it is about; the [[Deliverer]] never sends it over that
- *  channel. It is stored as a delivery already due, so the engine's scheduler takes it from there.
+/** Tells the admin when a push channel, or one user's webhook, stops working and when it works again (DN7). A
+ *  notice is a status whose origin is the channel it is about; the [[Deliverer]] never sends it over that
+ *  channel, so none about a webhook goes to the admin's own. It is stored as a delivery already due, so the engine's scheduler takes it from there.
  *
  *  A channel that flaps is told as not working once per interval at most. What the admin was told is
  *  compared with the breaker after every attempt, not only when it turns, so an outage left untold is
@@ -22,28 +22,28 @@ import scala.concurrent.duration.FiniteDuration
 final class OutageNotices(admin: User, store: MessageStore, ids: IdGenerator, breakers: Breakers,
                           interval: FiniteDuration):
 
-  /** The channels the admin was last told are not working. */
-  private val toldDown = mutable.Set.empty[ChannelKind]
+  /** The services the admin was last told are not working. */
+  private val toldDown = mutable.Set.empty[Service]
 
-  /** When the admin was last told that a channel is not working. */
-  private val lastDown = mutable.Map.empty[ChannelKind, Timestamp]
+  /** When the admin was last told that a service is not working. */
+  private val lastDown = mutable.Map.empty[Service, Timestamp]
 
-  /** Looks at a channel after an attempt on it, once the breakers have recorded the attempt, and
+  /** Looks at a service after an attempt on it, once the breakers have recorded the attempt, and
    *  makes a notice if the admin was told otherwise. An admin with no other channel gets none.
-   *  @param kind    the channel
+   *  @param service the service
    *  @param outcome what the attempt produced
    *  @param now     when */
-  def attempted(kind: ChannelKind, outcome: DeliveryOutcome, now: Timestamp): Unit =
-    if admin.channels.exists(_.kind != kind) then
+  def attempted(service: Service, outcome: DeliveryOutcome, now: Timestamp): Unit =
+    if admin.channels.exists(_.kind != service.kind) then
       synchronized {
-        val open = breakers.isOpen(kind)
-        if open && !toldDown(kind) && lastDown.get(kind).forall(t => !now.isBefore(t + interval)) then
-          tell(kind, s"${kind.name} is not working as of ${Render.time(now)}${reason(outcome)}", now)
-          toldDown += kind
-          lastDown(kind) = now
-        else if !open && toldDown(kind) then
-          tell(kind, s"${kind.name} works again as of ${Render.time(now)}", now)
-          toldDown -= kind
+        val open = breakers.isOpen(service)
+        if open && !toldDown(service) && lastDown.get(service).forall(t => !now.isBefore(t + interval)) then
+          tell(service.kind, s"$service is not working as of ${Render.time(now)}${reason(outcome)}", now)
+          toldDown += service
+          lastDown(service) = now
+        else if !open && toldDown(service) then
+          tell(service.kind, s"$service works again as of ${Render.time(now)}", now)
+          toldDown -= service
       }
 
   private def tell(kind: ChannelKind, text: String, now: Timestamp): Unit =

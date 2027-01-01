@@ -48,6 +48,8 @@ enum ChannelKind(val name: String, val mode: ChannelMode, val textLimit: Option[
   case Mcp extends ChannelKind("mcp", ChannelMode.Pull, None)
   /** A program, through the web API and a mailbox of its own. */
   case Api extends ChannelKind("api", ChannelMode.Pull, None)
+  /** A program that Keryx calls at its URL. It only receives: to send, a program uses another channel. */
+  case Webhook extends ChannelKind("webhook", ChannelMode.Push, None)
 
 /** Finds a [[ChannelKind]] by name. */
 object ChannelKind:

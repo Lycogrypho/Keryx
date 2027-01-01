@@ -10,7 +10,7 @@ import scala.concurrent.duration.*
 /** F_0008: the circuit breaker per channel (DN7). */
 class BreakersTest extends AnyFlatSpec:
 
-  private val tg = ChannelKind.Telegram
+  private val tg = Service(ChannelKind.Telegram)
   private def at(ms: Long): Timestamp = Timestamp.ofEpochMilli(ms)
 
   "a breaker" should "open after the threshold of consecutive transient or ambiguous failures" in {
@@ -55,8 +55,14 @@ class BreakersTest extends AnyFlatSpec:
     assert(b.record(tg, Permanent("blocked"), at(60_000)).contains(BreakerChange.Closed(tg)))
   }
 
-  it should "keep each channel apart" in {
+  it should "keep each channel apart, and each user's webhook" in {
     val b = Breakers(threshold = 1, openFor = 1.minute)
+    def user(name: String) = UserAlias.parse(name).fold(e => fail(e), identity)
+    val anna = Service.of(ChannelKind.Webhook, user("anna"))
     b.record(tg, Transient("reset", None), at(0))
-    assert(b.allows(ChannelKind.Mcp, at(1)))
+    b.record(anna, Transient("reset", None), at(0))
+    assert(!b.allows(Service.of(ChannelKind.Telegram, user("bob")), at(1)))
+    assert(!b.allows(anna, at(1)))
+    assert(b.allows(Service.of(ChannelKind.Webhook, user("bob")), at(1)))
+    assert(b.allows(Service(ChannelKind.Xmpp), at(1)))
   }

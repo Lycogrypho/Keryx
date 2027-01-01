@@ -12,6 +12,7 @@ package "core (no dependency)" as core {
     interface MessageStore
     interface Relay
     interface ChannelAdapter
+    interface ItemAdapter
     interface SecretStore
     interface Clock
     interface IdGenerator
@@ -43,6 +44,8 @@ package "store (sqlite-jdbc)" as store {
 package "http (Jetty 12 ee11, Tapir)" as http {
     class WebApi
     class TapirServlet
+    class WebhookAdapter
+    class WebhookSecret
     class HttpServer
     class AuthFilter
     object TokenAuth
@@ -88,6 +91,7 @@ EngineRelay ..|> Relay
 GuardedRelay ..|> Relay
 TelegramAdapter ..|> ChannelAdapter
 XmppAdapter ..|> ChannelAdapter
+WebhookAdapter ..|> ItemAdapter
 FileSecretStore ..|> SecretStore
 SystemClock ..|> Clock
 RandomIds ..|> IdGenerator
@@ -107,6 +111,7 @@ Deliverer --> OutageNotices
 OutageNotices --> Breakers
 OutageNotices --> MessageStore : accept
 Deliverer --> ChannelAdapter
+Deliverer --> ItemAdapter
 Deliverer --> MessageStore
 Deliverer --> Render
 SqliteMessageStore --> Migrations
@@ -117,6 +122,7 @@ AuthFilter --> TokenAuth
 AuthFilter --> ClientLimits
 WebApi --> TapirServlet
 WebApi --> Relay
+WebhookAdapter --> WebhookSecret
 McpEndpoint --> McpTools
 McpTools --> Relay
 TelegramAdapter --> TelegramApi
@@ -140,6 +146,7 @@ Keryx --> GuardedRelay
 Keryx --> HttpServer
 Keryx --> McpEndpoint
 Keryx --> WebApi
+Keryx --> WebhookAdapter
 Keryx --> TelegramPoller
 Keryx --> XmppLink
 

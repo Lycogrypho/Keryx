@@ -149,11 +149,35 @@ class DelivererTest extends AnyFlatSpec:
   it should "skip a channel whose breaker is open" in {
     val breakers = Breakers(1, 1.minute)
     val f = Fixture()(breakers = breakers)
-    breakers.record(ChannelKind.Telegram, Transient("reset", None), f.clock.now())
+    breakers.record(Service(ChannelKind.Telegram), Transient("reset", None), f.clock.now())
     val d = f.send(agent, owner)
     f.deliverer.process(d)
     assert(f.state(d) == DeliveryState.Stored(ChannelKind.Mcp))
     assert(f.telegram.sent.isEmpty)
+  }
+
+  "a webhook" should "get the message's fields, and fail apart from another user's (F_0019)" in {
+    val hookA = ChannelIdentity(ChannelKind.Webhook, "https://a.example/in")
+    val hookB = ChannelIdentity(ChannelKind.Webhook, "https://b.example/in")
+    val a     = User(alias("a"), List(hookA, ChannelIdentity(ChannelKind.Api, "a")))
+    val b     = User(alias("b"), List(hookB))
+    val calls = scala.collection.mutable.Buffer.empty[(ChannelIdentity, MailboxItem)]
+    object hooks extends ItemAdapter:
+      def kind: ChannelKind = ChannelKind.Webhook
+      def send(to: ChannelIdentity, item: MailboxItem): DeliveryOutcome =
+        calls += (to -> item)
+        if to == hookA then Transient("HTTP 503", None) else Sent()
+    val f = Fixture()(breakers = Breakers(1, 1.minute))
+    val d = Deliverer(f.store, StaticDirectory(Seq(a, b, agent)), Map(hooks.kind -> hooks), f.clock, f.ids, f.settings,
+                      f.breakers, f.clock.sleep)
+    val (toA, toB) = (f.send(agent, a), f.send(agent, b, text = "x" * 20_000))
+    d.process(toA)
+    d.process(toB)
+    assert(f.state(toA) == DeliveryState.Stored(ChannelKind.Api))
+    assert(f.state(toB) == DeliveryState.Delivered(ChannelKind.Webhook))
+    assert(calls.map(_._1).toSeq == Seq(hookA, hookB))
+    assert(f.store.delivery(toB).map(_.envelope.item).contains(calls.last._2))
+    assert(f.statuses(agent).last == "#0002 delivered to b via webhook")
   }
 
   "a full mailbox" should "refuse the item, and the sender be told when no channel is left" in {

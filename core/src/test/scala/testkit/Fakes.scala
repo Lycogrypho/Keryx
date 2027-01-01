@@ -107,10 +107,7 @@ final class MemoryStore extends MessageStore:
       .sortBy(r => (messages(r.messageId).received.epochMilli, r.id.value))
 
   def mailbox(owner: UserAlias, channel: ChannelKind, max: Int): Seq[MailboxItem] = synchronized {
-    stored(owner, channel).take(max).map { r =>
-      val e = messages(r.messageId)
-      MailboxItem(e.id, e.sender, false, e.origin, e.received, e.kind, e.body, e.inReplyTo)
-    }
+    stored(owner, channel).take(max).map(r => messages(r.messageId).item)
   }
 
   def deliveredAs(recipient: UserAlias, channel: ChannelKind, ref: String): Option[Original] = synchronized {

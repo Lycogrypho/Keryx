@@ -17,10 +17,10 @@ import scala.util.control.NonFatal
  *  @param clock     the clock
  *  @param ids       the source of status messages' IDs
  *  @param settings  the engine's figures
- *  @param breakers  the channels' circuit breakers
+ *  @param breakers  the circuit breakers
  *  @param sleep     how to wait between attempts
  *  @param notices   what tells the admin of the channels' outages, if there is an admin */
-final class Deliverer(store: MessageStore, directory: Directory, adapters: Map[ChannelKind, ChannelAdapter],
+final class Deliverer(store: MessageStore, directory: Directory, adapters: Map[ChannelKind, ChannelAdapter | ItemAdapter],
                       clock: Clock, ids: IdGenerator, settings: EngineSettings, breakers: Breakers,
                       sleep: FiniteDuration => Unit, notices: Option[OutageNotices] = None):
 
@@ -85,8 +85,9 @@ final class Deliverer(store: MessageStore, directory: Directory, adapters: Map[C
       case ChannelMode.Push =>
         adapters.get(channel.kind) match
           case None                                                  => Left(s"${channel.kind.name} is not running")
-          case Some(_) if !breakers.allows(channel.kind, clock.now()) => Left(s"${channel.kind.name} is unavailable")
-          case Some(adapter)                                         => push(record, adapter, channel)
+          case Some(_) if !breakers.allows(Service.of(channel.kind, record.recipient), clock.now()) =>
+            Left(s"${channel.kind.name} is unavailable")
+          case Some(adapter) => push(record, adapter, channel)
 
   /** Puts the message in the recipient's mailbox, if it has room. */
   private def keep(record: DeliveryRecord, kind: ChannelKind): Either[String, DeliveryState] =
@@ -101,42 +102,46 @@ final class Deliverer(store: MessageStore, directory: Directory, adapters: Map[C
     val usage = store.mailboxUsage(owner, channel)
     usage.items < settings.mailboxMaxItems && usage.bytes + body.size <= settings.mailboxMaxBytes
 
-  /** Sends over a push channel, part by part. The parts this channel took in an earlier round are
-   *  not sent again. */
-  private def push(record: DeliveryRecord, adapter: ChannelAdapter,
+  /** Sends over a push channel, part by part; an item is one part. The parts this channel took in an
+   *  earlier round are not sent again. */
+  private def push(record: DeliveryRecord, adapter: ChannelAdapter | ItemAdapter,
                    channel: ChannelIdentity): Either[String, DeliveryState] =
     val sent = record.attempts.collect { case Attempt(kind, _, _, Sent(_), part) if kind == channel.kind => part }.toSet
-    val left = Render.message(record.envelope, channel.kind, settings.maxParts).parts.zipWithIndex
-      .collect { case (text, i) if !sent(i + 1) => (text, i + 1) }
+    val sends: List[() => DeliveryOutcome] = adapter match
+      case a: ChannelAdapter =>
+        Render.message(record.envelope, channel.kind, settings.maxParts).parts.map(text => () => a.send(channel, text))
+      case a: ItemAdapter => List(() => a.send(channel, record.envelope.item))
+    val left = sends.zipWithIndex.collect { case (send, i) if !sent(i + 1) => (send, i + 1) }
     @tailrec
-    def next(parts: List[(String, Int)]): Either[String, DeliveryState] = parts match
+    def next(parts: List[(() => DeliveryOutcome, Int)]): Either[String, DeliveryState] = parts match
       case Nil => Right(DeliveryState.Delivered(channel.kind))
-      case (text, part) :: rest =>
-        pushPart(record, adapter, channel, text, part, 1) match
+      case (send, part) :: rest =>
+        pushPart(record, channel, send, part, 1) match
           case Left(reason) => Left(reason)
           case Right(())    => next(rest)
     next(left)
 
   /** Sends one part, retrying a transient failure with backoff. */
   @tailrec
-  private def pushPart(record: DeliveryRecord, adapter: ChannelAdapter, channel: ChannelIdentity, text: String,
-                       part: Int, n: Int): Either[String, Unit] =
+  private def pushPart(record: DeliveryRecord, channel: ChannelIdentity, send: () => DeliveryOutcome, part: Int,
+                       n: Int): Either[String, Unit] =
     store.update(record.id, DeliveryState.Attempting(channel.kind, n))
-    val outcome = sendOnce(adapter, channel, text)
+    val outcome = sendOnce(send())
     val now     = clock.now()
+    val service = Service.of(channel.kind, record.recipient)
     store.recordAttempt(record.id, Attempt(channel.kind, n, now, outcome, part))
-    breakers.record(channel.kind, outcome, now).foreach(change => log.log(System.Logger.Level.WARNING, change.toString))
-    notices.foreach(_.attempted(channel.kind, outcome, now))
+    breakers.record(service, outcome, now).foreach(change => log.log(System.Logger.Level.WARNING, change.toString))
+    notices.foreach(_.attempted(service, outcome, now))
     outcome match
       case Sent(_)           => Right(())
       case Permanent(reason) => Left(reason)
       case Transient(reason, after) =>
-        retryWait(n, after).filter(_ => breakers.allows(channel.kind, now)) match
-          case Some(wait) => sleep(wait); pushPart(record, adapter, channel, text, part, n + 1)
+        retryWait(n, after).filter(_ => breakers.allows(service, now)) match
+          case Some(wait) => sleep(wait); pushPart(record, channel, send, part, n + 1)
           case None       => Left(reason)
       case Ambiguous(reason) =>
-        retryWait(n, None).filter(_ => breakers.allows(channel.kind, now)) match
-          case Some(wait) => sleep(wait); pushPart(record, adapter, channel, text, part, n + 1)
+        retryWait(n, None).filter(_ => breakers.allows(service, now)) match
+          case Some(wait) => sleep(wait); pushPart(record, channel, send, part, n + 1)
           case None       => Left(reason)
 
   /** The wait before the next attempt, or `None` to fail over now. */
@@ -145,8 +150,8 @@ final class Deliverer(store: MessageStore, directory: Directory, adapters: Map[C
     else asked.fold(Some(settings.backoffFor(n)))(a => Option.when(a <= settings.maxBackoff)(a))
 
   /** One call to an adapter; an adapter that throws is taken as an ambiguous outcome. */
-  private def sendOnce(adapter: ChannelAdapter, to: ChannelIdentity, text: String): DeliveryOutcome =
-    try adapter.send(to, text)
+  private def sendOnce(send: => DeliveryOutcome): DeliveryOutcome =
+    try send
     catch case NonFatal(e) => Ambiguous(Option(e.getMessage).getOrElse(e.getClass.getSimpleName))
 
   /** Every channel failed: fails at once with no retry TTL, else defers to the next round. */
@@ -217,9 +222,9 @@ final class Deliverer(store: MessageStore, directory: Directory, adapters: Map[C
               else log.log(System.Logger.Level.WARNING, s"status dropped, mailbox of ${sender.alias.value} full")
             case ChannelMode.Push =>
               for
-                adapter  <- adapters.get(envelope.origin)
+                adapter  <- adapters.get(envelope.origin).collect { case a: ChannelAdapter => a }
                 identity <- sender.channels.find(_.kind == envelope.origin)
               do
-                sendOnce(adapter, identity, Render.status(status, envelope.origin)) match
+                sendOnce(adapter.send(identity, Render.status(status, envelope.origin))) match
                   case Sent(_) => ()
                   case other   => log.log(System.Logger.Level.WARNING, s"status to ${sender.alias.value} not sent: $other")

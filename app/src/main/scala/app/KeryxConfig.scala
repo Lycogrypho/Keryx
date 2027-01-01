@@ -41,15 +41,18 @@ final case class XmppSettings(address: String, passwordSecret: String, host: Opt
  *  @param engine      the delivery engine's figures (DN7)
  *  @param limits      the abuse limits (DN8)
  *  @param xmpp        the XMPP settings, if any user has an XMPP channel
- *  @param admin       the user told when a channel stops working and when it works again, if any */
+ *  @param admin       the user told when a channel stops working and when it works again, if any
+ *  @param webhooks    each webhook's URL with the name of the secret its calls are signed with */
 final case class KeryxConfig(directory: StaticDirectory, access: AccessPolicy, tokens: Map[String, Caller],
                              http: HttpSettings, storePath: Path, secretsFile: Path,
                              telegram: Option[TelegramSettings], engine: EngineSettings, limits: LimitSettings,
-                             xmpp: Option[XmppSettings] = None, admin: Option[UserAlias] = None):
+                             xmpp: Option[XmppSettings] = None, admin: Option[UserAlias] = None,
+                             webhooks: Map[String, String] = Map.empty):
 
   /** The names of the secrets the secrets file must hold. */
   def requiredSecrets: Seq[String] =
-    telegram.map(_.botTokenSecret).toSeq ++ xmpp.map(_.passwordSecret) ++ http.tls.map(_.passwordSecret)
+    telegram.map(_.botTokenSecret).toSeq ++ xmpp.map(_.passwordSecret) ++ http.tls.map(_.passwordSecret) ++
+      webhooks.values.toSeq.sorted
 
   /** What `--check-config` prints of a valid configuration: the number of users, the groups with
    *  their members, then the effective access matrix. */

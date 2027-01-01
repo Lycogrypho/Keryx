@@ -161,7 +161,7 @@ object Relay:
   /** The most items. */
   val MaxItems: Int = 100
 
-/** A push channel's outbound side: one call per attempt, blocking, in direct style (DN15). */
+/** The outbound side of a push channel read by people: one call per attempt, blocking, in direct style (DN15). */
 trait ChannelAdapter:
 
   /** The channel this adapter serves. */
@@ -172,6 +172,18 @@ trait ChannelAdapter:
    *  @param text the text, already within the channel's limit
    *  @return what the attempt produced; never throws for a delivery failure */
   def send(to: ChannelIdentity, text: String): DeliveryOutcome
+
+/** The outbound side of a push channel read by programs, which get the message's fields and not a text (DN11). */
+trait ItemAdapter:
+
+  /** The channel this adapter serves. */
+  def kind: ChannelKind
+
+  /** Tries once to deliver an item.
+   *  @param to   the recipient's address on this channel
+   *  @param item the message or status
+   *  @return what the attempt produced; never throws for a delivery failure */
+  def send(to: ChannelIdentity, item: MailboxItem): DeliveryOutcome
 
 /** Secrets by name, kept outside the configuration (DN13). */
 trait SecretStore:

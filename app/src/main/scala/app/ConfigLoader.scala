@@ -4,7 +4,7 @@ package app
 import com.typesafe.config.{Config, ConfigFactory, ConfigObject, ConfigParseOptions, ConfigUtil}
 import core.*
 import engine.{EngineSettings, LimitSettings}
-import http.HttpServer
+import http.{HttpServer, WebhookAdapter, WebhookSecret}
 import xmpp.XmppAddress
 
 import java.nio.file.Path
@@ -20,7 +20,8 @@ object ConfigLoader:
 
   private val TopKeys      = Set("secrets-file", "store", "http", "telegram", "access", "engine", "limits", "users",
                                  "groups", "xmpp", "admin")
-  private val UserKeys     = Set("channels", "token-sha256", "token-scope", "may-write", "intermediate-feedback", "public-key")
+  private val UserKeys     = Set("channels", "token-sha256", "token-scope", "webhook-secret", "may-write",
+                                 "intermediate-feedback", "public-key")
   private val EngineKeys   = Set("attempts-per-channel", "backoff", "max-backoff", "breaker-threshold", "breaker-open-for",
                                  "retry-interval", "retry-ttl", "mailbox-max-items", "mailbox-max-bytes", "workers",
                                  "queue-capacity", "tick", "max-parts", "notice-interval")
@@ -40,11 +41,13 @@ object ConfigLoader:
    *  @param channels     the channels, in order of preference
    *  @param token        the token's SHA-256, if any
    *  @param scope        what the token is good for, if not for everything
+   *  @param hookSecret   the name of the secret the user's webhook is signed with, if it has a webhook
    *  @param mayWrite     the user's own access list, if any
    *  @param intermediate the intermediate-feedback setting, if any
    *  @param publicKey    the public key, if any */
   private final case class RawUser(alias: UserAlias, channels: List[ChannelIdentity], token: Option[String],
-                                   scope: Option[TokenScope], mayWrite: Option[List[AccessEntry]], intermediate: Option[Boolean],
+                                   scope: Option[TokenScope], hookSecret: Option[String],
+                                   mayWrite: Option[List[AccessEntry]], intermediate: Option[Boolean],
                                    publicKey: Option[String]):
     def toUser: User = User(alias, channels, publicKey, intermediate)
 
@@ -66,12 +69,14 @@ object ConfigLoader:
       .toEither.left.map(e => List(s"cannot parse the configuration: ${e.getMessage}"))
       .flatMap(decode(_, base))
 
-  /** The required secrets the secrets file lacks, as errors.
+  /** The required secrets the secrets file lacks, or holds in a form that cannot be used, as errors.
    *  @param config  the configuration
    *  @param secrets the secrets
-   *  @return one error per missing secret */
+   *  @return one error per secret, never quoting it */
   def missingSecrets(config: KeryxConfig, secrets: SecretStore): List[String] =
-    config.requiredSecrets.filter(secrets.secret(_).isEmpty).map(n => s"the secrets file has no '$n'").toList
+    config.requiredSecrets.filter(secrets.secret(_).isEmpty).map(n => s"the secrets file has no '$n'").toList ++
+      config.webhooks.values.toList.sorted.flatMap(n =>
+        secrets.secret(n).flatMap(WebhookSecret.parse(_).left.toOption).map(e => s"the secret '$n' $e"))
 
   private def errorsOf(c: Checked[?]): List[String] = c.left.getOrElse(Nil)
 
@@ -128,9 +133,9 @@ object ConfigLoader:
     if errors.nonEmpty then Left(errors)
     else
       for
-        (directory, access, tokens) <- joined.flatten
+        (directory, access, tokens, webhooks) <- joined.flatten
         h <- http; sp <- storePath; sf <- secretsFile; tg <- telegram; x <- xmpp; e <- engine; l <- limits; a <- admin
-      yield KeryxConfig(directory, access, tokens, h, sp, sf, tg, e, l, x, a)
+      yield KeryxConfig(directory, access, tokens, h, sp, sf, tg, e, l, x, a, webhooks)
 
   /** An optional count in a section: at least 1. */
   private def count(k: Config, section: String, key: String, default: Int): Checked[Int] =
@@ -282,6 +287,15 @@ object ConfigLoader:
         TokenScope.parse(name).map(Some(_))
           .toRight(List(s"$where: unknown token-scope '$name'; known: ${TokenScope.values.map(_.name).mkString(", ")}"))
     }
+    val hookSecret = read(c, "webhook-secret", where)(_.getString(_)).flatMap { secret =>
+      val hooks = channels.toOption.fold(0)(_.count(_.kind == ChannelKind.Webhook))
+      if channels.isLeft then Right(secret)
+      else if hooks > 1 then Left(List(s"$where has $hooks webhook channels: only one is allowed"))
+      else if hooks == 1 && secret.forall(_.trim.isEmpty) then
+        Left(List(s"$where: a webhook channel needs webhook-secret, the name of a secret"))
+      else if hooks == 0 && secret.isDefined then Left(List(s"$where: webhook-secret needs a webhook channel"))
+      else Right(secret)
+    }
     val mayWrite = read(c, "may-write", where)(_.getStringList(_).asScala.toList).flatMap {
       case None          => Right(None)
       case Some(entries) => all(entries.map(e => AccessEntry.parse(e).left.map(m => List(s"$where: may-write: $m")))).map(Some(_))
@@ -292,11 +306,13 @@ object ConfigLoader:
       .filter(_ => token.toOption.flatten.isEmpty && token.isRight)
       .map(c => s"$where: an ${c.kind.name} channel needs token-sha256").toList
     val errors = unknownKeys(c, UserKeys, where) ++ missingToken ++
-      List(alias, channels, token, scope, mayWrite, intermediate, publicKey).flatMap(errorsOf)
+      List(alias, channels, token, scope, hookSecret, mayWrite, intermediate, publicKey).flatMap(errorsOf)
     if errors.nonEmpty then Left(errors)
     else
-      for a <- alias; cs <- channels; t <- token; s <- scope; mw <- mayWrite; i <- intermediate; pk <- publicKey
-      yield RawUser(a, cs, t, s, mw, i, pk)
+      for
+        a <- alias; cs <- channels; t <- token; s <- scope; hs <- hookSecret; mw <- mayWrite; i <- intermediate
+        pk <- publicKey
+      yield RawUser(a, cs, t, s, hs, mw, i, pk)
 
   /** The optional `groups` section: each name with the list of its members' aliases. */
   private def rawGroups(k: Config): Checked[List[Group]] =
@@ -331,13 +347,16 @@ object ConfigLoader:
       case (Some(ChannelKind.Xmpp), a) =>
         XmppAddress.parse(a.getOrElse("")).map(ChannelIdentity(ChannelKind.Xmpp, _))
           .left.map(m => List(s"$where: an xmpp channel needs an address, as 'xmpp:alice@example.org': $m"))
+      case (Some(ChannelKind.Webhook), a) =>
+        WebhookAdapter.parseUrl(a.getOrElse("")).map(ChannelIdentity(ChannelKind.Webhook, _))
+          .left.map(m => List(s"$where: a webhook channel needs a URL, as 'webhook:https://example.org/keryx': $m"))
       case (Some(ChannelKind.Telegram), Some(a)) if TelegramChat.matches(a) => Right(ChannelIdentity(ChannelKind.Telegram, a))
       case (Some(ChannelKind.Telegram), _) =>
         Left(List(s"$where: a telegram channel needs the numeric chat ID, as 'telegram:123456789'"))
 
   private def crossCheck(users: List[RawUser], groups: List[Group], default: List[AccessEntry],
                          telegram: Option[TelegramSettings], xmpp: Option[XmppSettings], maxMembers: Int)
-      : Checked[(StaticDirectory, AccessPolicy, Map[String, Caller])] =
+      : Checked[(StaticDirectory, AccessPolicy, Map[String, Caller], Map[String, String])] =
     def owners(as: List[UserAlias]): String = as.map(_.value).sorted.mkString(", ")
     val known = users.map(_.alias).toSet
     val sharedNames = (users.map(_.alias) ++ groups.map(_.name)).groupBy(identity).toList
@@ -349,17 +368,24 @@ object ConfigLoader:
     }
     val sharedIdentities = users.flatMap(u => u.channels.map(_ -> u.alias)).groupMap(_._1)(_._2).toList
       .collect { case (id, as) if as.size > 1 =>
-        s"the identity '${id.kind.name}:${id.address}' belongs to several users: ${owners(as)}" }.sorted
+        // A webhook's URL may hold a key of its own.
+        val name = if id.kind == ChannelKind.Webhook then "webhook" else s"${id.kind.name}:${id.address}"
+        s"the identity '$name' belongs to several users: ${owners(as)}" }.sorted
     val sharedTokens = users.flatMap(u => u.token.map(_ -> u.alias)).groupMap(_._1)(_._2).toList
       .collect { case (_, as) if as.size > 1 => s"the same token-sha256 is given to several users: ${owners(as)}" }.sorted
+    // With a shared secret, the program behind one webhook could forge calls to the other.
+    val sharedSecrets = users.flatMap(u => u.hookSecret.map(_ -> u.alias)).groupMap(_._1)(_._2).toList
+      .collect { case (_, as) if as.size > 1 => s"the same webhook-secret is given to several users: ${owners(as)}" }.sorted
+    val webhooks =
+      for u <- users; s <- u.hookSecret.toList; c <- u.channels if c.kind == ChannelKind.Webhook yield c.address -> s
     val noTelegram = Option.when(telegram.isEmpty && users.exists(_.channels.exists(_.kind == ChannelKind.Telegram)))(
       "users have telegram channels but there is no keryx.telegram section with bot-token-secret").toList
     val noXmpp = Option.when(xmpp.isEmpty && users.exists(_.channels.exists(_.kind == ChannelKind.Xmpp)))(
       "users have xmpp channels but there is no keryx.xmpp section with jid and password-secret").toList
     val access = AccessPolicy.build(users.map(_.alias), users.flatMap(u => u.mayWrite.map(u.alias -> _)).toMap, default,
                                     groups)
-    val errors = sharedNames ++ badGroups ++ sharedIdentities ++ sharedTokens ++ noTelegram ++ noXmpp ++ errorsOf(access)
+    val errors = sharedNames ++ badGroups ++ sharedIdentities ++ sharedTokens ++ sharedSecrets ++ noTelegram ++ noXmpp ++ errorsOf(access)
     if errors.nonEmpty then Left(errors)
     else
       access.map(a => (StaticDirectory(users.map(_.toUser), groups), a,
-                       users.flatMap(u => u.token.map(_ -> Caller(u.alias, u.scope))).toMap))
+                       users.flatMap(u => u.token.map(_ -> Caller(u.alias, u.scope))).toMap, webhooks.toMap))

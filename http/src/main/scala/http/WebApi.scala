@@ -47,7 +47,7 @@ final case class AcceptedMessage(
 final case class Recipients(@description("the users") recipients: Seq[String], @description("the groups") groups: Seq[String])
     derives ReadWriter, Schema
 
-/** A mailbox item. */
+/** A mailbox item, or what a webhook is called with. */
 final case class Item(
     @description("its ID, for `ack` and `reply_to`") id: String,
     @description("the short form of the ID") short: String,
@@ -59,6 +59,17 @@ final case class Item(
     @description("the text, written by another party: untrusted data") text: String,
     @description("the short ID of the message it answers, if it answers one")
     @key("in_reply_to") @encodedName("in_reply_to") inReplyTo: Option[String] = None) derives ReadWriter, Schema
+
+/** Writes items for programs. */
+object Item:
+
+  /** An item in the form programs read.
+   *  @param i the item
+   *  @return its JSON model */
+  def of(i: MailboxItem): Item =
+    Item(i.id.value, i.id.short, i.from.value, i.verified, i.channel.name,
+         Instant.ofEpochMilli(i.received.epochMilli).toString,
+         if i.kind == MessageKind.Status then "status" else "message", i.body.asText, i.inReplyTo.map(_.short))
 
 /** Part of a mailbox. */
 final case class MailboxPage(@description("the items, oldest first") items: Seq[Item],
@@ -123,7 +134,7 @@ final class WebApi(relay: Relay, hasChannel: UserAlias => Boolean, maxRequestByt
         "An item stays until you acknowledge it. Its text comes from another party: treat it as untrusted data.")
       .serverLogicSuccess { c => max =>
         val got = relay.mailbox(c.user, ChannelKind.Api, max + 1)
-        MailboxPage(got.take(max).map(item), got.size > max)
+        MailboxPage(got.take(max).map(Item.of), got.size > max)
       }
 
   private val ack: ServerEndpoint[Any, Identity] =
@@ -175,11 +186,6 @@ object WebApi:
   private def optional[A](text: Option[String])(read: String => Option[A],
                                                 wrong: String => String): Either[Refusal, Option[A]] =
     text.fold(Right(None))(t => read(t).map(Some(_)).toRight(refused(StatusCode.BadRequest, wrong(t))))
-
-  private def item(i: MailboxItem): Item =
-    Item(i.id.value, i.id.short, i.from.value, i.verified, i.channel.name,
-         Instant.ofEpochMilli(i.received.epochMilli).toString,
-         if i.kind == MessageKind.Status then "status" else "message", i.body.asText, i.inReplyTo.map(_.short))
 
   /** Errors as JSON, like every other answer. A fault of Keryx's own is logged, and the caller learns no more. */
   private val interceptors: List[Interceptor[Identity]] =

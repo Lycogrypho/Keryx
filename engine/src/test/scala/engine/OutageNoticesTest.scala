@@ -111,6 +111,15 @@ class OutageNoticesTest extends AnyFlatSpec:
     assert(f.texts.last.startsWith("telegram is not working"))
   }
 
+  "a webhook that fails" should "be told with its user's name (F_0019)" in {
+    val f    = Fixture(adminXmpp)()()
+    val hook = Service.of(ChannelKind.Webhook, phone.alias)
+    val now  = f.clock.now()
+    f.breakers.record(hook, down, now)
+    f.notices.attempted(hook, down, now)
+    assert(f.texts == Seq(s"the webhook of phone is not working as of ${Render.time(now)}: connection refused"))
+  }
+
   "two broken channels" should "each have a notice" in {
     val f = Fixture(adminXmpp, ChannelIdentity(ChannelKind.Mcp, "admin"))(down)(down)
     f.toPhone()

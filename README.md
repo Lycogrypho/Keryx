@@ -3,14 +3,14 @@
 # Keryx
 
 Keryx relays short text messages between the people and programs you configure. People write on
-Telegram or XMPP; programs connect over MCP, as an LLM agent does, or over a web API. Keryx delivers each message on the
+Telegram or XMPP; programs connect over MCP, as an LLM agent does, or over a web API, or are called at a webhook. Keryx delivers each message on the
 recipient's preferred channel, retries when a channel is down, and tells the sender the outcome.
 
 The name is the Greek κῆρυξ, "herald".
 
 ## Status
 
-Keryx is in early development and has no release yet. It supports four channels:
+Keryx is in early development and has no release yet. It supports five channels:
 
 | Channel  | How Keryx delivers                      | How a user writes to Keryx                     |
 |----------|-----------------------------------------|------------------------------------------------|
@@ -18,6 +18,7 @@ Keryx is in early development and has no release yet. It supports four channels:
 | XMPP     | Keryx sends the message to the user     | A chat with Keryx's account, with the same commands |
 | MCP      | The client reads its mailbox when it polls | Streamable HTTP at `/mcp`, with a bearer token |
 | Web API  | The program reads its mailbox when it polls | JSON over HTTP at `/api/v1`, with a bearer token |
+| Webhook  | Keryx calls the program's URL           | It does not: add the web API to answer         |
 
 Signal and a web interface are planned.
 
@@ -41,7 +42,7 @@ The runnable jar is `target/out/jvm/scala-3.10.1/keryx-app/keryx.jar`.
    `secrets.conf` holds the bot token: make it readable by its owner only. Without a `telegram`
    section, Keryx needs no secrets file.
 2. In `keryx.conf`, list the users under `users`. Give each user its channels in order of
-   preference: `telegram:<numeric Telegram user ID>`, `xmpp:<address>`, `mcp` or `api`.
+   preference: `telegram:<numeric Telegram user ID>`, `xmpp:<address>`, `mcp`, `api` or `webhook:<URL>`.
 3. Set who may write to whom: `access.default` for everyone, `may-write` for one user. `["*"]`
    allows every user and group; `[]` allows none. To send one message to several users, define a
    group under `groups`, such as `team = ["anna", "owner"]`. A group's name in a list allows the
@@ -129,6 +130,44 @@ message was sent from.
 
 With `http { docs = true }` Keryx serves the full reference at `/docs/`, where you can also try the requests,
 and its OpenAPI description at `/docs/docs.yaml`. Both are open to anyone who can reach the port.
+
+## Be called at a webhook
+
+Instead of reading a mailbox, a program can have Keryx call it when a message arrives.
+
+1. Make a secret with `openssl rand -base64 32`, and put it in `secrets.conf`, here as `home-webhook`. Give the
+   same secret to the program.
+2. Name the URL and the secret in `keryx.conf`. The URL must use `https`, except to this machine (`localhost` or
+   `127.0.0.1`). With `api` after it, a message goes to the mailbox of the web API when the program does not
+   answer, and the program can send as well.
+   ```
+   home {
+     channels = ["webhook:https://home.example.org/keryx", "api"]
+     webhook-secret = "home-webhook"
+     token-sha256 = "..."
+   }
+   ```
+
+Keryx sends a POST whose body is one item, as the mailbox of the web API shows it. Answer with a status from 200 to
+299 within 20 seconds. Keryx tries again after a timeout, 408, 425, 429 or 5xx; it takes any other status as a
+refusal, and follows no redirect.
+
+The calls are signed as [Standard Webhooks](https://www.standardwebhooks.com/) describes, and there are libraries
+that check them in many languages:
+
+| Header              | Content                                                                    |
+|---------------------|----------------------------------------------------------------------------|
+| `webhook-id`        | The message's ID. A message can arrive twice: skip an ID you already have. |
+| `webhook-timestamp` | The time of the call, in seconds since 1970. Refuse a call that is minutes old. |
+| `webhook-signature` | `v1,` and the Base64 of the HMAC-SHA256 of `<id>.<timestamp>.<body>`       |
+
+[WebhookReceiver.java](docs/examples/WebhookReceiver.java) shows the calls it gets and checks their signature.
+Run it with the secret in the environment variable `KERYX_WEBHOOK_SECRET`, and `webhook:http://localhost:9090/` as
+the channel:
+
+```
+java docs/examples/WebhookReceiver.java 9090
+```
 
 ## Serve other machines
 

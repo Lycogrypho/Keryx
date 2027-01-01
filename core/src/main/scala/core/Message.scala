@@ -130,14 +130,17 @@ enum MessageKind:
  *  @param inReplyTo the message it answers, if it is a reply (DN6) */
 final case class Envelope(id: MessageId, sender: UserAlias, origin: ChannelKind, to: UserAlias,
                           via: Option[ChannelKind], kind: MessageKind, body: Body,
-                          signature: Option[Signature], received: Timestamp, inReplyTo: Option[MessageId] = None)
+                          signature: Option[Signature], received: Timestamp, inReplyTo: Option[MessageId] = None):
+
+  /** The message as a program receives it. */
+  def item: MailboxItem = MailboxItem(id, sender, false, origin, received, kind, body, inReplyTo)
 
 /** The relayed message a reply refers to (DN6).
  *  @param id     its ID
  *  @param sender who sent it, and gets the reply */
 final case class Original(id: MessageId, sender: UserAlias)
 
-/** An item waiting in a pull user's mailbox, as the client receives it (DN10).
+/** An item waiting in a pull user's mailbox, or sent to a webhook, as the program receives it (DN10, DN11).
  *  @param id       the message's ID
  *  @param from     the sender
  *  @param verified whether the sender's identity was verified beyond the channel's own (DN9)
