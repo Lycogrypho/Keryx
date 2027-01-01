@@ -33,6 +33,13 @@ object ConfigLoader:
                                  "telegram" -> Set("bot-token-secret", "allow-bots"),
                                  "xmpp" -> Set("jid", "password-secret", "host", "port"), "access" -> Set("default"),
                                  "engine" -> EngineKeys, "limits" -> LimitKeys)
+
+  /** Every key the configuration may hold, for the check of its reference page. */
+  private[app] def keys: Set[String] =
+    val sections = SectionKeys.flatMap((section, names) => names.map(n => s"$section.$n")).toSet
+    (TopKeys ++ sections ++ UserKeys.map(k => s"users.<name>.$k") + "groups.<name>") --
+      SectionKeys.keySet - "users" - "groups"
+
   /** How long messages are kept by default (F_0040). */
   private val DefaultRetention = 90.days
 

@@ -59,6 +59,8 @@ class KeryxXmppTest extends AnyFlatSpec:
       assert(eventually()(link.sent.nonEmpty))
       assert(link.sent == Seq("owner@example.org" -> s"$short agent: ready?"))
 
+      // A reply finds its message only once the delivery, with the ID the link gave it, is stored.
+      assert(eventually()(agent.call("mailbox", Map.empty)._1.contains(s"$short delivered to owner via xmpp")))
       link.receive(IncomingChat("owner@example.org", "yes", Some("m1")))
       // Not always the last: the message's status may overtake it.
       assert(link.sent.exists(_._2.matches("keryx: accepted #[0-9a-f]{4} for agent")))
